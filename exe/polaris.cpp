@@ -87,6 +87,7 @@ void PrintUsage( int argc, char* argv[], string libname ){
     cout << "    \t\t\t(text that is not valid TOML is taken as a string). Repeatable.\n";
     cout << "    --version\t\tdisplays current polaris version\n";
     cout << "    -t, --time [second]\tspecifies maximum run time in seconds\n";
+    cout << "    --state-timeout [second]\n    \t\t\ttime allowed for every module to change state, e.g. to configure (default 30)\n";
     cout << "    --disable-input,--no-input\n    \t\t\tno user interaction, need to press ctrl+D at the end of program\n";
     cout << "    \t\t\twhen enabled, type /module-name/command to send command to the specific module\n";
     

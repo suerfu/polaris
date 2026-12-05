@@ -121,8 +121,14 @@ Any parameter of the configuration file can be changed for one run with `--set K
 * An inline table such as `--set 'module.daq.board1={enable = true, address = 0xEF000000}'`
   creates a table, or adds/replaces those keys in an existing one.
 * Overrides are applied after all configuration files (and their includes), in commandline
-  order, and replace the value of the file. Several may follow one `--set`, and `--set` may
-  be repeated.
+  order, and replace the value of the file.
+* One `--set` takes every `KEY=VALUE` that follows it, up to the next option starting with
+  `-`, so it is not needed in front of each override (repeating it works too):
+
+      polaris --cfg daq.toml --set module.daq.sample_interval=5000 module.recorder.enable=false /module/daq/board0/address=0xEE000000 -t 60
+
+  Here all three are overrides and `-t 60` is a separate option. Every word after `--set` is
+  taken as an override, and a word without `=` is an error, so place other arguments elsewhere.
 * Setting a parameter that is not in the configuration file prints a warning, since it is
   usually a misspelled name. Replacing a table by a plain value, or using a parameter as a
   table, is an error and polaris does not start.
@@ -131,6 +137,20 @@ Any parameter of the configuration file can be changed for one run with `--set K
   record them. They are kept under `/cmdl/set` as well.
 
 Modules can apply overrides themselves with `ConfigParser::Override("KEY=VALUE")`.
+
+#### Time allowed for state changes
+
+When the state changes (initialize, configure, start/stop a run, ...), the controller waits
+until every module has reached the new state. If a module takes longer than the state
+time-out, polaris reports `Time out error: not all modules reached state ...` and stops.
+The default is 30 seconds. Modules that need longer, e.g. to configure many hardware boards,
+can be given more time at the top level of the configuration file (before any `[table]`):
+
+    state_timeout = 120     # seconds
+
+or on the commandline, which takes precedence over the file:
+
+    polaris --cfg daq.toml --state-timeout 120
 
 ## Creating Custom Module
 

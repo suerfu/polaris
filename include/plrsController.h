@@ -42,13 +42,18 @@ public:
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start_time_ms).count();
     }
 
-    unsigned int GetWDTimer(){ return wdtimer;}
-        //!< Returns current value of watchdog timer.
+    static unsigned int GetSteadyTime(){
+        return std::chrono::duration_cast<std::chrono::seconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
+    }
+        //!< Seconds of a monotonic clock, unaffected by changes of the system time. Used by the watchdog.
 
-    unsigned int GetWDRemainingTime(){ return wdtimer-GetTimeStamp();}
+    unsigned int GetWDTimer(){ return wdtimer;}
+        //!< Returns current value of watchdog timer (in GetSteadyTime() seconds).
+
+    unsigned int GetWDRemainingTime(){ return wdtimer-GetSteadyTime();}
 
     void UpdateWDTimer( unsigned int n = 2){
-        if ( wdtimer - GetTimeStamp() < n )
+        if ( wdtimer - GetSteadyTime() < n )
             wdtimer += n;
     }
         // Increment watchdog timer by two seconds to allow for more time for state transition.
@@ -99,15 +104,24 @@ private:
     unsigned int wdtimer;
         //!< Watchdog timer. When this timer is hit, timeout error is issued.
 
-    void InitializeWDTimer( unsigned int n = 3){ wdtimer = GetTimeStamp() + n; }
+    unsigned int state_timeout;
+        //!< Seconds every module has to reach a new state before the controller reports a time-out
+        //!< (default DEFAULT_STATE_TIMEOUT). Set with `state_timeout = 60` at the top level of the
+        //!< configuration file, or `--state-timeout 60` on the commandline.
+
+    static constexpr unsigned int DEFAULT_STATE_TIMEOUT = 30;
+
+    void InitializeWDTimer( unsigned int n ){ wdtimer = GetSteadyTime() + n + 1; }
+        //!< +1 because the timestamp counts whole seconds: at least n full seconds are allowed.
 
     // ============ DAQ state-related ====================
 
     DAQSTATE state; //!< The global DAQ state.
 
-    bool ChangeState( DAQSTATE foo, unsigned int wait_time=6);
-        //!< Changes the state of all registered state machines.
-        //!< Controller will try max_try times at most, with wait_time interval in microseconds.
+    bool ChangeState( DAQSTATE foo, unsigned int timeout=0);
+        //!< Changes the state of all registered state machines and waits until all of them reached it.
+        //!< Returns false if a module reports an error or the modules do not reach the state within
+        //!< timeout seconds (0 means state_timeout).
 
     DAQSTATE GetState();
         //!< Returns current state;

@@ -56,6 +56,24 @@ plrsController::plrsController( ConfigParser* m) : cparser(m){
         max_run_time = 604800;
     }
 
+    // time allowed for the modules to change state: commandline, then config file, then default
+    state_timeout = DEFAULT_STATE_TIMEOUT;
+    const char* timeout_keys[] = { "/cmdl/state-timeout", "/cmdl/state_timeout", "/state_timeout" };
+    for( const char* key : timeout_keys ){
+        if( !cparser->Find( key ) )
+            continue;
+        int t = cparser->GetInt( key, &found );
+        if( found && t>0 ){
+            state_timeout = t;
+        }
+        else{
+            Print( "Invalid "+string(key)+" = '"+cparser->GetString(key)+"' (must be a positive number of seconds), using "
+                   +std::to_string( state_timeout )+" s\n", ERR);
+        }
+        break;
+    }
+    Print( "Modules have "+std::to_string( state_timeout )+" seconds to change state\n", DEBUG);
+
     stop_flag = false;
     start_time_ms = std::chrono::high_resolution_clock::now();
 }
@@ -535,7 +553,7 @@ string plrsController::GetNameByID( const int a){
     return s;
 }
 
-bool plrsController::ChangeState( DAQSTATE s, unsigned int wait_time){
+bool plrsController::ChangeState( DAQSTATE s, unsigned int timeout){
 
     if( GetState()==ERROR )
         s = ERROR;
@@ -552,11 +570,11 @@ bool plrsController::ChangeState( DAQSTATE s, unsigned int wait_time){
         }
     pthread_mutex_unlock( &mux_fsm);
 
-    InitializeWDTimer();
+    InitializeWDTimer( timeout>0 ? timeout : state_timeout );
     bool consistent = true;
     bool error = false;
 
-    while( GetWDTimer() > GetTimeStamp() ){
+    while( GetWDTimer() > GetSteadyTime() ){
         consistent = CheckStateConsistency();
         if( consistent ){
             SetState( s );
@@ -576,7 +594,9 @@ bool plrsController::ChangeState( DAQSTATE s, unsigned int wait_time){
         sched_yield();
     }
 
-    Print( "Time out error\n", ERR);
+    Print( "Time out error: not all modules reached state "+GetStateName(s)+" within "
+           +std::to_string( timeout>0 ? timeout : state_timeout )+" s"
+           +" (increase it with state_timeout in the config file or --state-timeout)\n", ERR);
     PrintState();
 
     return false;
