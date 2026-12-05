@@ -24,6 +24,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(POLARIS_BUILD_TESTS "Build polaris unit tests" ${POLARIS_TOP_LEVEL})
+option(POLARIS_BUILD_EXAMPLES "Build the example modules (demo1/lib/librandom.so)" ${POLARIS_TOP_LEVEL})
 option(POLARIS_RUN_LDCONFIG "Run ldconfig after installing into a system prefix as root" ON)
 
 
@@ -91,6 +92,15 @@ set_target_properties(polaris_bin PROPERTIES
 )
 
 
+#------- examples -----------------------------------------------------------------
+# demo1 builds librandom.so, used by demo0, demo1 and demo2. It can also be built on its
+# own against an installed polaris (see demo1/CMakeLists.txt).
+
+if(POLARIS_BUILD_EXAMPLES)
+    add_subdirectory(demo1)
+endif()
+
+
 #------- tests --------------------------------------------------------------------
 
 if(POLARIS_BUILD_TESTS)
@@ -100,6 +110,18 @@ if(POLARIS_BUILD_TESTS)
     add_test(NAME ConfigParser
         COMMAND testConfigParser ${PROJECT_SOURCE_DIR}
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    # Run each demo for 2 seconds with the polaris and librandom.so just built.
+    if(POLARIS_BUILD_EXAMPLES)
+        foreach(demo demo0 demo1)
+            add_test(NAME ${demo}
+                COMMAND polaris_bin --cfg ${demo}.toml --no-input -t 2
+                WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/${demo})
+            set_tests_properties(${demo} PROPERTIES
+                TIMEOUT 60
+                FAIL_REGULAR_EXPRESSION "Error|ERROR|Time out")
+        endforeach()
+    endif()
 
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_FOUND)

@@ -285,15 +285,19 @@ Values are typed (integers, floats, booleans, strings, arrays), comments are kep
 
 ### Example
 
-To run the tests, first change directory to serial and type
+The example modules of demo1 (`demo1/lib/librandom.so`, also used by demo0 and demo2) are
+built together with polaris by `cmake --build build` (disable with
+`-DPOLARIS_BUILD_EXAMPLES=OFF`), and `ctest --test-dir build` runs demo0 and demo1 for two
+seconds each. demo1 can also be built on its own against an installed polaris, which is the
+template for building your own modules:
 
-    make
+    cmake -S demo1 -B demo1/build        # add -DCMAKE_PREFIX_PATH=<prefix> for a non-standard install
+    cmake --build demo1/build
 
-to compile the Serial libraries needed in the tests.
+The configuration files load the library relative to the demo directory, so run polaris from there:
 
-To execute the test application, type
-
-    polaris --cfg demo1/demo1.toml --output foo.txt
+    cd demo1
+    polaris --cfg demo1.toml --output foo.txt
 
 which reads random numbers from /dev/random and increment/decrement previous data depending on the eveness/oddness of the random number, therefore simulating 'random walk'.
 

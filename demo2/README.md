@@ -12,7 +12,9 @@ daq (RandomWalkDAQ) -> recorder (RandomWalkRecorder) -> interface (plrsModuleInt
 ```
 
 ## Requirements
-- polaris installed, and demo1 built (`make -C ../demo1`): demo2 reuses its `librandom.so`.
+- polaris installed, and demo1 built (it is built together with polaris, or on its own with
+  `cmake -S ../demo1 -B ../demo1/build && cmake --build ../demo1/build`): demo2 reuses its
+  `librandom.so`.
 - Python 3.11+ with matplotlib (`pip install matplotlib`). For Python < 3.11 also `pip install tomli`.
 
 ## Run
