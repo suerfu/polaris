@@ -105,6 +105,33 @@ Additional arbitrary arguments can be passed along through the commandline inter
 
 and is accessed as /cmdl/foo. These values (bar0, bar1) are stored as an array of strings and transformed depending on the type of the data by different Get methods. For details, please refer to later section on ConfigParser.
 
+#### Overriding the configuration file from the commandline
+
+Any parameter of the configuration file can be changed for one run with `--set KEY=VALUE`
+(short form `-s`), without editing the file:
+
+    polaris --cfg daq.toml --set module.daq.sample_interval=5000 module.recorder.enable=false
+    polaris --cfg daq.toml -s /module/daq/board0/address=0xEE000000 -s 'module.daq."board*".enable=true'
+
+* KEY is a TOML dotted key (`module.daq.board0.address`) or a path (`/module/daq/board0/address`).
+  Quote key parts that are not plain words, as in TOML: `module.daq."board*".enable`.
+* VALUE is read as a TOML value, so it keeps its type: `5000`, `0xEE000000`, `1.5`, `true`,
+  `"text"`, `[1, 2, 3]`. Text that is not valid TOML is taken as a string, so `label=NaI-anode`
+  needs no TOML quotes. A value with spaces must be one shell word: `--set 'label=NaI anode'`.
+* An inline table such as `--set 'module.daq.board1={enable = true, address = 0xEF000000}'`
+  creates a table, or adds/replaces those keys in an existing one.
+* Overrides are applied after all configuration files (and their includes), in commandline
+  order, and replace the value of the file. Several may follow one `--set`, and `--set` may
+  be repeated.
+* Setting a parameter that is not in the configuration file prints a warning, since it is
+  usually a misspelled name. Replacing a table by a plain value, or using a parameter as a
+  table, is an error and polaris does not start.
+* The overrides are appended as comments to the configuration text returned by
+  `ConfigParser::GetConfigFileTxt()`, so that output files that store the configuration also
+  record them. They are kept under `/cmdl/set` as well.
+
+Modules can apply overrides themselves with `ConfigParser::Override("KEY=VALUE")`.
+
 ## Creating Custom Module
 
 Every custom module must inherit from plrsStateMachine object to make sure everything is coherent and consistent in terms of 

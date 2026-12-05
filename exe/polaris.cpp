@@ -23,7 +23,7 @@ int main( int argc, char* argv[] ){
     ConfigParser map;
     // short options documented in PrintUsage()
     const std::map<string, string> aliases = {
-        {"t", "time"}, {"h", "help"}, {"v", "verbose"}, {"q", "quiet"}, {"g", "debug"}
+        {"t", "time"}, {"s", "set"}, {"h", "help"}, {"v", "verbose"}, {"q", "quiet"}, {"g", "debug"}
     };
     int cfg_status = map.LoadCmdl( argc, argv, aliases );
 
@@ -46,7 +46,8 @@ int main( int argc, char* argv[] ){
     }
 
     if( cfg_status<0 ){
-        cerr << "Error: failed to load configuration file " << map.GetString("/cmdl/cfg") << endl;
+        cerr << "Error: failed to load configuration file " << map.GetString("/cmdl/cfg")
+             << " or to apply a --set override" << endl;
         return -1;
     }
 
@@ -79,6 +80,11 @@ void PrintUsage( int argc, char* argv[], string libname ){
     //cout << "\t\tIf defined, these parameters can be retrieved and printed to screen by specifying the library name after --help.\n\n";
 
     cout << "    --cfg [foo.toml]\tspecifies TOML configuration file\n";
+    cout << "    -s, --set KEY=VALUE [KEY=VALUE...]\n";
+    cout << "    \t\t\toverrides a parameter of the configuration file, e.g.\n";
+    cout << "    \t\t\t--set module.daq.board0.address=0xEE000000 /module/daq/enable=false\n";
+    cout << "    \t\t\tKEY is a TOML dotted key or a /path; VALUE is a TOML value\n";
+    cout << "    \t\t\t(text that is not valid TOML is taken as a string). Repeatable.\n";
     cout << "    --version\t\tdisplays current polaris version\n";
     cout << "    -t, --time [second]\tspecifies maximum run time in seconds\n";
     cout << "    --disable-input,--no-input\n    \t\t\tno user interaction, need to press ctrl+D at the end of program\n";

@@ -484,12 +484,133 @@ ConfigParser& ConfigParser::operator=( const ConfigParser& rhs ){
 
 //======= Operations on entire structure ======================================
 
+//------- commandline overrides -----------------------------------------------
+
+namespace {
+
+std::string Trim( const std::string& s ){
+    size_t a = s.find_first_not_of( " \t" );
+    if( a==std::string::npos ) return "";
+    size_t b = s.find_last_not_of( " \t" );
+    return s.substr( a, b-a+1 );
+}
+
+
+//! Path of an override key: "/a/b/c" or a TOML dotted key 'a."b*".c'. Throws on syntax errors.
+keys_t OverrideKey( const std::string& key ){
+    if( key.empty() )
+        throw std::runtime_error( "empty parameter name" );
+    if( key[0]=='/' ){
+        keys_t keys = SplitPath( key );
+        if( keys.empty() )
+            throw std::runtime_error( "empty parameter name" );
+        return keys;
+    }
+    // Let the TOML parser handle quoting and dots: "key = 0" becomes nested one-entry tables.
+    value_t v = ParseText( key+" = 0", "key" );
+    keys_t keys;
+    const value_t* cur = &v;
+    while( cur->is_table() ){
+        if( cur->as_table().size()!=1 )
+            throw std::runtime_error( "invalid parameter name" );
+        keys.push_back( cur->as_table().begin()->first );
+        cur = &cur->as_table().begin()->second;
+    }
+    return keys;
+}
+
+
+//! Value of an override: a TOML value, or the text itself as a string.
+value_t OverrideValue( const std::string& text ){
+    try{
+        value_t v = ParseText( "v = "+text, "value" );
+        if( v.as_table().size()==1 && v.as_table().contains( "v" ) )
+            return v.as_table().at( "v" );
+    }
+    catch( const std::exception& ){}
+    return value_t( text );
+}
+
+
+//! Quotes a key for TOML text if it is not a bare key.
+std::string TomlKey( const std::string& k ){
+    bool bare = !k.empty() && std::all_of( k.begin(), k.end(), []( char c ){
+        return std::isalnum( static_cast<unsigned char>(c) ) || c=='_' || c=='-';
+    } );
+    return bare ? k : toml::format( value_t( k ) );
+}
+
+}   // namespace
+
+
+int ConfigParser::Override( const std::string& assignment ){
+    size_t eq = assignment.find( '=' );
+    if( eq==std::string::npos ){
+        Log( "Error: override '"+assignment+"' must have the form KEY=VALUE", ERR );
+        return -1;
+    }
+    std::string key_text = Trim( assignment.substr( 0, eq ) );
+    std::string value_text = Trim( assignment.substr( eq+1 ) );
+
+    keys_t keys;
+    try{
+        keys = OverrideKey( key_text );
+    }
+    catch( const std::exception& ){
+        Log( "Error: invalid parameter name '"+key_text+"' in override '"+assignment+"'", ERR );
+        return -1;
+    }
+    value_t value = OverrideValue( value_text );
+    const std::string path = JoinPath( keys );
+
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    const value_t* prev = Lookup( impl->root, keys );
+    if( prev!=nullptr && prev->is_table() && !value.is_table() ){
+        Log( "Error: cannot override "+path+" with a value: it is a directory", ERR );
+        return -1;
+    }
+    for( size_t i=1; i<keys.size(); ++i ){
+        const value_t* p = Lookup( impl->root, keys_t( keys.begin(), keys.begin()+i ) );
+        if( p!=nullptr && !p->is_table() ){
+            Log( "Error: cannot override "+path+": "+JoinPath( keys_t( keys.begin(), keys.begin()+i ) )
+                 +" is a parameter, not a directory", ERR );
+            return -1;
+        }
+    }
+
+    // Build {k0 = {k1 = ... {kn = value}}} and merge it, so that an inline table merges into a table.
+    value_t wrapper( value );
+    for( keys_t::const_reverse_iterator k = keys.rbegin(); k!=keys.rend(); ++k ){
+        value_t t( (table_t()) );
+        t.as_table().emplace( *k, wrapper );
+        wrapper = t;
+    }
+    Merge( impl->root, wrapper, "/" );
+
+    std::string formatted;
+    for( size_t i=0; i<keys.size(); ++i )
+        formatted += ( i ? "." : "" ) + TomlKey( keys[i] );
+    formatted += " = " + toml::format( value );
+
+    if( prev==nullptr && !( keys.size()>0 && keys[0]=="cmdl" ) )
+        Log( "Warning: override of "+path+", which is not in the configuration (check the spelling)", INFO );
+    Log( "Override: "+formatted, DETAIL );
+
+    if( impl->raw_text.find( "# ===== commandline overrides =====" )==std::string::npos )
+        impl->raw_text += "\n# ===== commandline overrides =====\n";
+    impl->raw_text += "# " + formatted + "\n";
+    return 0;
+}
+
+
 int ConfigParser::LoadCmdl( int argc, char* argv[], const std::map<std::string, std::string>& aliases ){
 
     Log( "Loading commandline arguments...", DEBUG );
 
     value_t cmdl( (table_t()) );
     keys_t cfg_files;
+    keys_t overrides;
+    bool missing_set_value = false;
 
     // A token is an option name if it starts with '-' and is not a negative number.
     auto is_key = []( const char* s ){
@@ -536,6 +657,13 @@ int ConfigParser::LoadCmdl( int argc, char* argv[], const std::map<std::string, 
 
         if( key=="cfg" || key=="config" )
             cfg_files.insert( cfg_files.end(), values.begin(), values.end() );
+        else if( key=="set" ){
+            if( values.empty() ){
+                Log( "Error: --set needs KEY=VALUE", ERR );
+                missing_set_value = true;
+            }
+            overrides.insert( overrides.end(), values.begin(), values.end() );
+        }
     }
 
     int ret = 0;
@@ -543,11 +671,20 @@ int ConfigParser::LoadCmdl( int argc, char* argv[], const std::map<std::string, 
         if( LoadFile( f )<0 )
             ret = -1;
 
-    // Merge commandline last so that it takes precedence over a [cmdl] table in a config file.
-    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
-    value_t wrapper( (table_t()) );
-    wrapper.as_table().emplace( "cmdl", cmdl );
-    Merge( impl->root, wrapper, "/" );
+    {
+        // Merge commandline last so that it takes precedence over a [cmdl] table in a config file.
+        std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+        value_t wrapper( (table_t()) );
+        wrapper.as_table().emplace( "cmdl", cmdl );
+        Merge( impl->root, wrapper, "/" );
+    }
+
+    // --set KEY=VALUE overrides the configuration files, in commandline order.
+    for( const std::string& a : overrides )
+        if( Override( a )<0 )
+            ret = -1;
+    if( missing_set_value )
+        ret = -1;
     return ret;
 }
 

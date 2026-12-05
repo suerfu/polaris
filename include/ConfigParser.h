@@ -51,7 +51,9 @@ public:
         //!< a flag without values becomes true.
         //!< aliases maps short names to full names, e.g. {"t","time"} stores "-t 10" as /cmdl/time.
         //!< If --cfg or --config is given, that file is loaded as well.
-        //!< Returns -1 if the config file could not be loaded, 0 otherwise.
+        //!< Then every "--set KEY=VALUE" (or -s, repeatable, several per option) overrides a parameter
+        //!< of the configuration files, see Override().
+        //!< Returns -1 if the config file could not be loaded or an override is invalid, 0 otherwise.
 
     int LoadFile( const std::string& filename );
         //!< Loads a TOML file and merges it into the existing parameters.
@@ -80,6 +82,16 @@ public:
 
 
     //======= Operation on individual parameters ==============================
+
+    int Override( const std::string& assignment );
+        //!< Sets one parameter from "KEY=VALUE", replacing any existing value.
+        //!< KEY is a path ("/module/daq/board0/address") or a TOML dotted key
+        //!< ("module.daq.board0.address", 'module.daq."board*".enable').
+        //!< VALUE is read as a TOML value (3, 0xEE000000, 1.5, true, "text", [1, 2], {a = 1});
+        //!< anything that is not valid TOML is taken as a string, so label=NaI-anode works unquoted.
+        //!< An inline table is merged into an existing table.
+        //!< The override is appended to GetConfigFileTxt() so that recorded configurations show it.
+        //!< Returns -1 (and changes nothing) if KEY is invalid or VALUE would replace a table by a value.
 
     int AddParameter( const std::string& name, const std::string& value );
         //!< Adds a string value at path name. If the parameter already exists, it becomes an array and value is appended.

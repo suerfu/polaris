@@ -193,6 +193,69 @@ int main( int argc, char* argv[] ){
     ConfigParser bad;
     CHECK( bad.LoadCmdl( 3, const_cast<char**>( bad_args ) )==-1 );
 
+    //------- configuration overrides (--set) -------
+    {
+        ConfigParser o;
+        CHECK( o.LoadString( "[module.daq]\nenable = true\nrate = 10\nlabel = \"a\"\n"
+                             "[module.daq.\"board*\"]\nenable = false\n"
+                             "[module.daq.board0]\naddress = 0x100\nlist = [1, 2]\n" )==0 );
+        CHECK( o.Override( "module.daq.rate=25" )==0 );                    // dotted key, integer
+        CHECK( o.GetInt( "/module/daq/rate", 0 )==25 );
+        CHECK( o.Override( "/module/daq/enable = false" )==0 );            // path key, spaces
+        CHECK( o.GetBool( "/module/daq/enable", true )==false );
+        CHECK( o.Override( "module.daq.board0.address=0xEE000000" )==0 );
+        CHECK( static_cast<uint32_t>( o.GetInt( "/module/daq/board0/address", 0 ) )==0xEE000000u );
+        CHECK( o.Override( "module.daq.board0.list=[3, 4, 5]" )==0 );      // array replaces array
+        CHECK( o.GetIntArray( "/module/daq/board0/list" )==vector<int>({3, 4, 5}) );
+        CHECK( o.Override( "module.daq.label=NaI-anode" )==0 );            // not TOML: a string
+        CHECK( o.GetString( "/module/daq/label" )=="NaI-anode" );
+        CHECK( o.Override( "module.daq.label=\"x = 1\"" )==0 );            // quoted TOML string
+        CHECK( o.GetString( "/module/daq/label" )=="x = 1" );
+        CHECK( o.Override( "module.daq.\"board*\".enable=true" )==0 );      // quoted key
+        CHECK( o.GetBool( "/module/daq/board*/enable", false ) );
+        CHECK( o.Override( "module.daq.board1={enable = true, n = 2}" )==0 );   // new table
+        CHECK( o.GetInt( "/module/daq/board1/n", 0 )==2 );
+        CHECK( o.Override( "module.daq.board0={n = 3}" )==0 );             // inline table merges
+        CHECK( o.GetInt( "/module/daq/board0/n", 0 )==3 && o.Find( "/module/daq/board0/address" ) );
+        CHECK( o.Override( "module.daq.ratio=1.5" )==0 );
+        CHECK( std::fabs( o.GetDouble( "/module/daq/ratio", 0. )-1.5 )<1e-12 );
+
+        // errors leave the parameters unchanged
+        CHECK( o.Override( "module.daq.rate" )==-1 );                      // no '='
+        CHECK( o.Override( "=3" )==-1 );                                   // no key
+        CHECK( o.Override( "module..daq=3" )==-1 );                        // bad dotted key
+        CHECK( o.Override( "module.daq.board0=3" )==-1 );                  // table replaced by value
+        CHECK( o.Override( "module.daq.rate.x=3" )==-1 );                  // value used as table
+        CHECK( o.GetInt( "/module/daq/rate", 0 )==25 && o.Find( "/module/daq/board0/address" ) );
+
+        // recorded with the configuration text
+        string txt = o.GetConfigFileTxt();
+        CHECK( txt.find( "commandline overrides" )!=string::npos );
+        CHECK( txt.find( "module.daq.rate = 25" )!=string::npos );
+        CHECK( txt.find( "module.daq.\"board*\".enable = true" )!=string::npos );
+    }
+    {
+        // from the commandline: applied after the files, several per --set, -s alias, --set=
+        const char* set_args[] = { "polaris", "--cfg", demo1.c_str(),
+                                   "--set", "module.daq.sample_interval=5000", "/module/daq/enable=false",
+                                   "-s", "module.foo=baz", "--set=module.recorder.extra=7" };
+        ConfigParser c;
+        CHECK( c.LoadCmdl( sizeof( set_args )/sizeof( set_args[0] ), const_cast<char**>( set_args ), {{"s", "set"}} )==0 );
+        CHECK( c.GetInt( "/module/daq/sample_interval", 0 )==5000 );
+        CHECK( c.GetBool( "/module/daq/enable", true )==false );
+        CHECK( c.GetString( "/module/foo" )=="baz" );
+        CHECK( c.GetInt( "/module/recorder/extra", 0 )==7 );
+        CHECK( c.GetString( "/module/daq/lib" )=="./lib/librandom.so" );   // the rest is unchanged
+        CHECK( c.GetStrArray( "/cmdl/set" ).size()==4 );                   // also kept under /cmdl/
+
+        const char* bad_set[] = { "polaris", "--cfg", demo1.c_str(), "--set", "module.daq=1" };
+        ConfigParser b;
+        CHECK( b.LoadCmdl( 5, const_cast<char**>( bad_set ) )==-1 );
+        const char* empty_set[] = { "polaris", "--cfg", demo1.c_str(), "--set" };
+        ConfigParser e;
+        CHECK( e.LoadCmdl( 4, const_cast<char**>( empty_set ) )==-1 );
+    }
+
     //------- every shipped config file parses -------
     const char* shipped[] = { "demo0/demo0.toml", "demo1/demo1.toml", "demo2/demo2.toml" };
     for( const char* f : shipped ){
