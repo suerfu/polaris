@@ -1,37 +1,44 @@
-# Polaris configuration file (TOML format, see https://toml.io).
-
-# In this demo, three modules are enabled.
-# Once random number is read from file, data is passed to recorder which writes it to file.
-# Then it is passed to graphics module for visualization.
-# Subsequently, data is looped back to daq module.
+# Polaris demo2: random walk with real-time Python graphics.
+#
+# Data flow:  daq -> recorder -> interface -> daq
+#   daq       reads random integers from /dev/urandom      (library from demo1)
+#   recorder  turns them into a random walk (and writes --output file if given)
+#   interface sends the walk values over a TCP socket to live_plot.py
+#
+# Run (from this directory, after building demo1):
+#   polaris --cfg demo2.toml &        # or in a separate terminal
+#   python3 live_plot.py demo2.toml
 
 [module.daq]
 lib = "../demo1/lib/librandom.so"   # reusing library of demo1
 fcn = "RandomWalkDAQ"
 enable = true
 next = "recorder"
-sample_interval = 1000
+sample_interval = 1000              # microseconds between samples (~1 kHz)
 buff_depth = 1000
 
 [module.recorder]
-lib = "../demo1/lib/librandom.so"   # reusing library of demo1
+lib = "../demo1/lib/librandom.so"
 fcn = "RandomWalkRecorder"
 enable = true
-next = "graphics"   # after recorder finishes processing data, it gives resources to graphics module.
-
-[module.graphics]
-lib = "./lib/librandom.so"
-fcn = "RootGraphics"
-enable = true
-next = "daq"
-max_size = 1000
+next = "interface"
 
 [module.interface]
+# plrsModuleInterface is built into libpolaris, so no lib is needed.
 fcn = "plrsModuleInterface"
-enable = false
-domain = "inet"
+enable = true
+next = "daq"                        # give the buffers back to daq
+domain = "inet"                     # "inet" (TCP) or "unix" (then set path = "/tmp/polaris.sock")
 port = 6400
-#hostname = "phy-sabredaq.princeton.edu"
-hostname = "localhost"
-#path = "/tmp/12345"
-next_module = "graphics"
+payload = 20                        # samples per network message; smaller = smoother plot
+# Without hostname polaris listens and live_plot.py connects.
+# With hostname, polaris connects to it and live_plot.py listens instead:
+# hostname = "localhost"
+
+# Read only by live_plot.py; polaris ignores this table.
+[plot]
+title = "Random Walk"
+xlabel = "sample"
+ylabel = "position"
+window = 3000                       # most recent samples shown
+interval_ms = 50                    # redraw period

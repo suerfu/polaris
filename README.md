@@ -14,7 +14,7 @@ NOTE: if this program is used in your experiment, please cite the following work
 
 If inter-process/inter-host communication is needed, the default interface module is linux socket. However user can easily implement an interface module that utilizes other socket libraries.
 
-The graphics of the test module depends on ROOT ( a data analysis framework mainly used in high energy physics), and if one wishes to run the visualization, ROOT libraries should be installed. If python is installed instead, user can also visualiza data by sending it to python program via inter-host communication module.
+Real-time graphics (demo2) are done in Python: polaris streams data through its socket interface module (plrsModuleInterface) to `demo2/live_plot.py`, which plots it with matplotlib. This needs Python 3.11+ (or `pip install tomli` for older versions) and matplotlib; ROOT is no longer required.
 
 
 ## Getting Started

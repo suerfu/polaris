@@ -71,6 +71,7 @@ private:
     int descriptor;
 
     struct sockaddr* sock_addr;
+    socklen_t addr_len;     //!< size of the address pointed to by sock_addr
 
     struct sockaddr_un soc_addr_un;
         // UNIX domain socket.

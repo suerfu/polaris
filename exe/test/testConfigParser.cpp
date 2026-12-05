@@ -157,7 +157,7 @@ int main( int argc, char* argv[] ){
     CHECK( bad.LoadCmdl( 3, const_cast<char**>( bad_args ) )==-1 );
 
     //------- every shipped config file parses -------
-    const char* shipped[] = { "demo0/demo0.toml", "demo1/demo1.toml", "demo2/demo2.toml", "demo2/demo3.toml" };
+    const char* shipped[] = { "demo0/demo0.toml", "demo1/demo1.toml", "demo2/demo2.toml" };
     for( const char* f : shipped ){
         ConfigParser c;
         CHECK( c.LoadFile( src+f )==0 );

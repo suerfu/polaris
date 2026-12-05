@@ -105,7 +105,7 @@ void plrsModuleInterface::Run(){
             socket.SetNonBlock( s2 );
             list_connections.push_back( s2 );
             s2 = -1;
-            Print( "Connection accepted.\n", ERR);
+            Print( "Connection accepted.\n", INFO);
         }
     }
     
@@ -122,7 +122,10 @@ void plrsModuleInterface::Run(){
             // write the data stream to remote.
             int nbytes = write( *itr, ss.str().c_str(), strlen( ss.str().c_str() ) );
             if( nbytes<0 ){
-                Print( "Write error: " + string( strerror(errno)) + "\n", ERR);
+                if( errno==EPIPE || errno==ECONNRESET )
+                    Print( "Remote closed the connection.\n", INFO);
+                else
+                    Print( "Write error: " + string( strerror(errno)) + "\n", ERR);
                 close( *itr);
                 *itr = -1;
                 continue;
