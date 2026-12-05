@@ -1,6 +1,19 @@
+# Package configuration for polaris.
+#
+#   find_package(polaris 1.1 REQUIRED)
+#   target_link_libraries(mymodule PRIVATE polaris::polaris)
+#
+# The polaris::polaris target carries the include directory and link dependencies.
+# POLARIS_INCLUDE_DIRS and POLARIS_LIBRARIES are provided for older build scripts.
+
 @PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
 
 include("${CMAKE_CURRENT_LIST_DIR}/polarisTargets.cmake")
 
-set(POLARIS_INCLUDE_DIRS "@CMAKE_INSTALL_PREFIX@/include")
-set(POLARIS_LIBRARIES polaris)
+set_and_check(POLARIS_INCLUDE_DIRS "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@/polaris")
+set(POLARIS_LIBRARIES polaris::polaris)
+
+check_required_components(polaris)

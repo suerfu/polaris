@@ -28,22 +28,62 @@ To get a copy of *polaris*, open terminal and run:
 
 ### Compiling
 
-To compile the project, go to the *polaris* directory and type in commandline:
+Requirements: a C++11 compiler and CMake 3.14 or newer. The TOML parser (toml11) is used if it is installed, otherwise CMake downloads it automatically.
 
-    mkdir build
-    cd build
-    cmake ..
-    make
+From the *polaris* directory:
 
-This will make a temporary build directory in the *polaris* folder and compile the files.
+    cmake -S . -B build
+    cmake --build build -j
+
+(`mkdir build; cd build; cmake ..; make` works as well.) The default build type is Release; add `-DCMAKE_BUILD_TYPE=Debug` for a debug build. To run the unit tests:
+
+    ctest --test-dir build
 
 ### Installing
 
-To install *polaris*, under *polaris* directory type in terminal
+    sudo cmake --install build          # or: cd build; sudo make install
 
-    sudo make install
+This installs into /usr/local:
 
-This will copy *polaris* libraries and executables to /usr/local directory.
+    /usr/local/bin/polaris                 main program
+    /usr/local/bin/polaris-cfg2toml        converter for old .cfg configuration files
+    /usr/local/lib/libpolaris.so*          polaris library
+    /usr/local/include/polaris/            headers for writing modules
+    /usr/local/lib/cmake/polaris/          CMake package files
+
+`polaris` can be run right away: it finds libpolaris relative to its own location, so no `LD_LIBRARY_PATH` is needed (when installing as root, `ldconfig` is also run so that module libraries linked with `-lpolaris` find it).
+
+To install somewhere else, e.g. without root access:
+
+    cmake --install build --prefix $HOME/.local
+
+To uninstall what was installed from a build directory:
+
+    sudo cmake --build build --target uninstall
+
+Notes:
+  * `ldconfig` is run only when installing as root into the real filesystem. Disable it with `-DPOLARIS_RUN_LDCONFIG=OFF`; it is skipped automatically for staged installs (`DESTDIR=/tmp/stage cmake --install build`), e.g. when packaging.
+  * The whole sequence in one line: `cmake -S . -B build && cmake --build build -j && sudo cmake --install build`.
+
+#### Upgrading from an older installation
+
+Installing over an older polaris (version 1.1.3 or earlier, installed before the TOML configuration format) overwrites its files, but one file from the old CMake package is left behind. It is harmless, but can be removed:
+
+    sudo rm -f /usr/local/lib/cmake/polaris/polarisTargets-noconfig.cmake
+
+Old configuration files must be converted to TOML with `polaris-cfg2toml` (see *Converting old .cfg files* below), and modules built against the old headers should be recompiled.
+
+#### Using polaris from another CMake project
+
+Modules can be built with CMake against an installed polaris:
+
+```cmake
+find_package(polaris 1.1 REQUIRED)
+add_library(mymodule SHARED src/MyModule.cpp)
+target_link_libraries(mymodule PRIVATE polaris::polaris)
+```
+
+For a non-standard install location pass `-DCMAKE_PREFIX_PATH=/path/to/prefix`.
 
 
 ### Running polaris

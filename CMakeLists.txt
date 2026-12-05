@@ -1,19 +1,35 @@
 cmake_minimum_required(VERSION 3.14)
-project(polaris)
 
-# Add /usr/local/lib/cmake to the CMAKE_PREFIX_PATH
-list(APPEND CMAKE_PREFIX_PATH "/usr/local/lib/cmake")
+# The version is defined here only; it sets the library SOVERSION, the package
+# version file and the string returned by plrsController::GetVersion().
+project(polaris VERSION 1.1.3 LANGUAGES CXX)
 
-set(SOMAJOR 1)
-set(SOMINOR 1)
-set(SOPATCH 3)
-set(LIBNAME "${PROJECT_NAME}.so.${SOMAJOR}.${SOMINOR}.${SOPATCH}")
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(POLARIS_TOP_LEVEL ON)
+else()
+    set(POLARIS_TOP_LEVEL OFF)
+endif()
+
+# Default to an optimized build when no build type is given.
+if(POLARIS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+endif()
 
 set(CMAKE_CXX_STANDARD 11)
-set(CMAKE_CXX_FLAGS "-Wall")
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Include directories
-include_directories(include)
+option(POLARIS_BUILD_TESTS "Build polaris unit tests" ${POLARIS_TOP_LEVEL})
+option(POLARIS_RUN_LDCONFIG "Run ldconfig after installing into a system prefix as root" ON)
+
+
+#------- dependencies -----------------------------------------------------------
+
+find_package(Threads REQUIRED)
 
 # TOML parser (header-only, used privately by ConfigParser).
 # Uses an installed toml11 if available, otherwise downloads it at configure time.
@@ -28,95 +44,135 @@ if(NOT toml11_FOUND)
     FetchContent_MakeAvailable(toml11)
 endif()
 
-# Collect source files
-file(GLOB CPP_FILES "src/*.cpp")
 
-# Create library
-add_library(${PROJECT_NAME} SHARED ${CPP_FILES})
-set_target_properties(${PROJECT_NAME} PROPERTIES
-    OUTPUT_NAME "${PROJECT_NAME}"
-    VERSION "${SOMAJOR}.${SOMINOR}.${SOPATCH}"
-    SOVERSION "${SOMAJOR}"
+#------- runtime library search path -----------------------------------------------
+# Installed binaries find libpolaris relative to their own location, so polaris runs
+# right after `make install` (no LD_LIBRARY_PATH or ldconfig needed) and the install
+# tree can be moved. libpolaris also gets $ORIGIN so that its dlopen("libpolaris.so")
+# of built-in modules works.
+
+file(RELATIVE_PATH POLARIS_BIN_TO_LIB
+    "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
+
+
+#------- library ------------------------------------------------------------------
+
+file(GLOB POLARIS_SOURCES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/*.cpp")
+
+add_library(polaris SHARED ${POLARIS_SOURCES})
+add_library(polaris::polaris ALIAS polaris)
+
+target_include_directories(polaris PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/polaris>
+)
+target_compile_options(polaris PRIVATE -Wall)
+target_compile_definitions(polaris PRIVATE POLARIS_VERSION="${PROJECT_VERSION}")
+target_link_libraries(polaris
+    PRIVATE toml11::toml11
+    PUBLIC  Threads::Threads ${CMAKE_DL_LIBS}
+)
+set_target_properties(polaris PROPERTIES
+    VERSION       ${PROJECT_VERSION}
+    SOVERSION     ${PROJECT_VERSION_MAJOR}
+    INSTALL_RPATH "$ORIGIN"
 )
 
-# Linker flags
-target_link_libraries(${PROJECT_NAME} PRIVATE toml11::toml11)
-target_link_libraries(${PROJECT_NAME} PUBLIC pthread dl)
 
-# Build the executable
-add_executable(${PROJECT_NAME}_bin exe/${PROJECT_NAME}.cpp)
+#------- executable ---------------------------------------------------------------
 
-set_target_properties(${PROJECT_NAME}_bin PROPERTIES
-    OUTPUT_NAME "${PROJECT_NAME}"
-    )
+add_executable(polaris_bin exe/polaris.cpp)
+target_link_libraries(polaris_bin PRIVATE polaris)
+target_compile_options(polaris_bin PRIVATE -Wall)
+set_target_properties(polaris_bin PROPERTIES
+    OUTPUT_NAME   polaris
+    INSTALL_RPATH "$ORIGIN/${POLARIS_BIN_TO_LIB}"
+)
 
-target_link_libraries(${PROJECT_NAME}_bin ${PROJECT_NAME})
 
-# Tests
-option(POLARIS_BUILD_TESTS "Build polaris unit tests" ON)
+#------- tests --------------------------------------------------------------------
+
 if(POLARIS_BUILD_TESTS)
     enable_testing()
     add_executable(testConfigParser exe/test/testConfigParser.cpp)
-    target_link_libraries(testConfigParser ${PROJECT_NAME})
+    target_link_libraries(testConfigParser PRIVATE polaris)
     add_test(NAME ConfigParser
-        COMMAND testConfigParser ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMAND testConfigParser ${PROJECT_SOURCE_DIR}
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_FOUND)
         add_test(NAME cfg2toml
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_cfg2toml.py)
+            COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/test_cfg2toml.py)
     endif()
 endif()
 
-# Installation prefix
-set(INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}" CACHE PATH "Installation directory prefix")
 
-# Export the targets to a file
-install(TARGETS ${PROJECT_NAME} ${PROJECT_NAME}_bin
+#------- installation -------------------------------------------------------------
+# cmake --install build [--prefix DIR]   (or: make install, sudo for /usr/local)
+#   bin/polaris, bin/polaris-cfg2toml
+#   lib/libpolaris.so*
+#   include/polaris/*.h
+#   lib/cmake/polaris/   (for find_package(polaris) in other CMake projects)
+
+install(TARGETS polaris polaris_bin
     EXPORT polarisTargets
-    RUNTIME DESTINATION ${INSTALL_PREFIX}/bin
-    LIBRARY DESTINATION ${INSTALL_PREFIX}/lib
-    ARCHIVE DESTINATION ${INSTALL_PREFIX}/lib
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
-install(DIRECTORY include/ DESTINATION ${INSTALL_PREFIX}/include/${PROJECT_NAME})
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/polaris)
 
 # Converter for legacy .cfg configuration files
-install(PROGRAMS tools/cfg2toml.py DESTINATION ${INSTALL_PREFIX}/bin RENAME polaris-cfg2toml)
+install(PROGRAMS tools/cfg2toml.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME polaris-cfg2toml)
 
-# Install the export file
+set(POLARIS_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/polaris)
+
 install(EXPORT polarisTargets
-    FILE polarisTargets.cmake
-    NAMESPACE polaris::
-    DESTINATION lib/cmake/polaris
+    FILE        polarisTargets.cmake
+    NAMESPACE   polaris::
+    DESTINATION ${POLARIS_CMAKE_DIR}
 )
-
-# Create and install polarisConfig.cmake file
-include(CMakePackageConfigHelpers)
 configure_package_config_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/polarisConfig.cmake.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/polarisConfig.cmake"
-    INSTALL_DESTINATION lib/cmake/polaris
+    ${PROJECT_SOURCE_DIR}/cmake/polarisConfig.cmake.in
+    ${PROJECT_BINARY_DIR}/polarisConfig.cmake
+    INSTALL_DESTINATION ${POLARIS_CMAKE_DIR}
+    PATH_VARS CMAKE_INSTALL_INCLUDEDIR
+)
+write_basic_package_version_file(
+    ${PROJECT_BINARY_DIR}/polarisConfigVersion.cmake
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    ${PROJECT_BINARY_DIR}/polarisConfig.cmake
+    ${PROJECT_BINARY_DIR}/polarisConfigVersion.cmake
+    DESTINATION ${POLARIS_CMAKE_DIR}
 )
 
-# Install the configuration file
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/polarisConfig.cmake"
-    DESTINATION lib/cmake/polaris
-)
+# Refresh the shared-library cache so that modules linked against libpolaris
+# (e.g. the demo libraries) find it. Only when installing for real as root.
+if(POLARIS_RUN_LDCONFIG AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    install(CODE [[
+        if(NOT DEFINED ENV{DESTDIR} OR "$ENV{DESTDIR}" STREQUAL "")
+            execute_process(COMMAND id -u OUTPUT_VARIABLE _uid OUTPUT_STRIP_TRAILING_WHITESPACE)
+            find_program(_ldconfig ldconfig PATHS /sbin /usr/sbin)
+            if(_uid STREQUAL "0" AND _ldconfig)
+                message(STATUS "Running ldconfig")
+                execute_process(COMMAND ${_ldconfig})
+            endif()
+        endif()
+    ]])
+endif()
 
-# Uninstall target
-add_custom_target(uninstall
-    COMMAND xargs rm < install_manifest.txt
-    COMMAND rm -rf ${INSTALL_PREFIX}/include/${PROJECT_NAME}
-    VERBATIM
-)
 
-# Clean target
-add_custom_target(clean-all
-    COMMAND ${CMAKE_MAKE_PROGRAM} clean
-    COMMAND rm -rf ${CMAKE_BINARY_DIR}/CMakeFiles
-    COMMAND rm -rf ${CMAKE_BINARY_DIR}/Makefile
-    COMMAND rm -rf ${CMAKE_BINARY_DIR}/cmake_install.cmake
-    COMMAND rm -rf ${PROJECT_NAME}_exec
-    VERBATIM
-)
+#------- uninstall ----------------------------------------------------------------
+# cmake --build build --target uninstall   (or: make uninstall)
+
+if(POLARIS_TOP_LEVEL AND NOT TARGET uninstall)
+    configure_file(${PROJECT_SOURCE_DIR}/cmake/uninstall.cmake.in
+                   ${PROJECT_BINARY_DIR}/uninstall.cmake @ONLY)
+    add_custom_target(uninstall
+        COMMAND ${CMAKE_COMMAND} -P ${PROJECT_BINARY_DIR}/uninstall.cmake
+        COMMENT "Removing files listed in install_manifest.txt")
+endif()

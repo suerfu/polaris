@@ -12,7 +12,11 @@
 
 using namespace std;
 
-string plrsController::GetVersion(){ return "1.1.3"; }
+#ifndef POLARIS_VERSION
+#define POLARIS_VERSION "unknown"   // normally set by CMake from project(VERSION)
+#endif
+
+string plrsController::GetVersion(){ return POLARIS_VERSION; }
 
 plrsController::plrsController( ConfigParser* m) : cparser(m){
 
