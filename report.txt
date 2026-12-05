@@ -1,0 +1,249 @@
+POLARIS ARCHITECTURE REVIEW
+===========================
+
+Review of the polaris finite-state-machine framework (controller + modules), with
+improvements that can be implemented one at a time.
+
+Line numbers refer to commit 15add4a (branch new_config) and will drift as the code changes.
+Search for the function names if they no longer match.
+
+
+OVERALL ASSESSMENT
+------------------
+
+The architecture is sound and should be kept; it does not need a rewrite.
+  - A central controller sets a global target *state*. Each module reports its own
+    *status*, and a transition completes only when every status equals the state. This
+    gives well-defined system-wide states (initialized, configured, running).
+  - Modules are loaded with dlopen as plugins and run in their own threads. They only
+    implement Configure / PreRun / Run / PostRun / ... and know nothing about the others.
+  - Data moves between modules through buffers. A fixed set of buffers circulates instead
+    of being copied, which is the right choice for high rates.
+
+The weak points are in the implementation, not the design. Each item below can be done
+independently, and the module interface (Configure, PreRun, Run, PostRun, Deconfigure,
+Initialize, Deinitialize, CommandHandler, PushToBuffer, PullFromBuffer) should stay
+compatible so that existing modules (e.g. saberdaq) keep working.
+
+Suggested order: 1, 2, 3, 4, 5, 6, 7, 8. Items 1-2 give the most benefit for the least risk.
+
+
+-----------------------------------------------------------------------------------------
+1. MAKE STATE AND STATUS THREAD-SAFE                          effort: small   risk: low
+-----------------------------------------------------------------------------------------
+
+Problem
+  plrsStateMachine::state and ::status (include/plrsStateMachine.h:172-173) are plain
+  enums. The controller thread writes `state` and reads `status`; the module thread does
+  the opposite. Nothing protects them: mutex_fasm (plrsStateMachine.h:184) is declared but
+  never used. This is a data race, which is undefined behaviour in C++. It works on x86 in
+  practice, but the compiler may cache the value in loops such as RunLoop, and
+  ThreadSanitizer will report it.
+
+Fix
+  - Declare both as std::atomic<DAQSTATE>. GetState/SetState/GetStatus/SetStatus keep their
+    signatures.
+  - Remove mutex_fasm.
+
+Check
+  Build with -fsanitize=thread and run demo1. There should be no reports for state/status.
+
+
+-----------------------------------------------------------------------------------------
+2. CATCH EXCEPTIONS FROM MODULE CALLBACKS                     effort: small   risk: low
+-----------------------------------------------------------------------------------------
+
+Problem
+  EventLoop (src/plrsStateMachine.cpp:153) and RunLoop (:406) call Initialize, Configure,
+  PreRun, Run, PostRun, Deconfigure and Deinitialize directly. An exception thrown by a
+  module (std::bad_alloc, a std::runtime_error from a hardware library, ...) is not caught.
+  It leaves the thread started in LaunchStateMachine (src/plrsController.cpp:513), and the
+  process calls std::terminate: no cleanup and no error message from polaris.
+
+Fix
+  - Wrap each callback, e.g. a private helper
+        bool Call( void (plrsStateMachine::*fn)(), const char* what )
+    that runs the callback in try/catch(std::exception&)/catch(...).
+  - On an exception it prints "<module>: exception in Configure: <what()>" and calls
+    SetStatus(ERROR).
+  - The rest of the error path (the controller sees ERROR and shuts down) already exists.
+
+Check
+  A test module that throws in Configure should end with a clean error message and the
+  normal shutdown sequence, not "terminate called after throwing ...".
+
+
+-----------------------------------------------------------------------------------------
+3. REPLACE POLLING WITH CONDITION VARIABLES                   effort: medium  risk: medium
+-----------------------------------------------------------------------------------------
+
+Problem
+  Every wait in the framework is a sleep loop:
+  - plrsStateMachine::EventLoop sleeps 100 ms per iteration (src/plrsStateMachine.cpp:353).
+  - plrsController::ChangeState sleeps 100 ms per check (src/plrsController.cpp:593).
+    Together these make every state transition take at least ~0.1-0.2 s, and the
+    INIT -> CONFIG -> RUN sequence about 0.5 s.
+  - WaitForState sleeps 1 s per check (src/plrsStateMachine.cpp:52-63).
+  - PullFromBuffer(DAQSTATE) (src/plrsStateMachine.cpp:78) spins on sched_yield(). A module
+    waiting for data keeps a whole CPU core at 100%; with several modules this takes CPU
+    away from the readout itself.
+
+Fix
+  - Add a std::mutex + std::condition_variable to the controller (or one per module).
+  - SetState / SetStatus notify it.
+  - ChangeState waits with wait_until(deadline) on "all statuses consistent or an error".
+    Keep the state_timeout watchdog.
+  - The module loop waits until "state != status" instead of sleeping. Keep a short
+    timeout (e.g. 100 ms) so that CommandHandler still runs regularly.
+  - PullFromBuffer(DAQSTATE) waits on the destination queue's condition variable with a
+    short timeout, and returns 0 when the state changes (see item 5 for per-queue locks).
+  - Remove WaitForState's max_try and its 1 s sleep.
+
+Check
+  Time from "Configuring modules" to "Run started" on demo1 goes from ~0.5 s to a few ms.
+  CPU usage of idle modules is ~0%.
+
+
+-----------------------------------------------------------------------------------------
+4. ONE TRANSITION TABLE INSTEAD OF TWO SWITCH STATEMENTS      effort: medium  risk: medium
+-----------------------------------------------------------------------------------------
+
+Problem
+  The legal transitions are coded twice:
+  - plrsController::StateLoop (src/plrsController.cpp:96, ~200 lines)
+  - plrsStateMachine::EventLoop (src/plrsStateMachine.cpp:153, ~200 lines)
+  They have already diverged. RUN_PAUSE is handled by the controller (:234) but commented
+  out in EventLoop (:286, :297-330); pause/resume is instead handled inside RunLoop by
+  comparing state and status. GetNextState (src/plrsController.cpp:670) is a third place
+  with transition logic.
+
+Fix
+  - Define the transitions once, e.g. in plrsStateMachine.cpp:
+        struct Transition { DAQSTATE from, to; void (plrsStateMachine::*action)(); };
+        { NUL, INIT, &Initialize }, { INIT, CONFIG, &Configure },
+        { CONFIG, RUN, &PreRun }, { RUN, CONFIG, &PostRun }, { RUN, RUN_PAUSE, &Pause },
+        { RUN_PAUSE, RUN, &Resume }, { CONFIG, INIT, &Deconfigure },
+        { INIT, END, &Deinitialize }, ...
+  - EventLoop becomes: look up (status, state), run the action through item 2's wrapper,
+    then set status = state or ERROR.
+  - The controller uses the same table to validate requested transitions and print the
+    "Invalid state transition" messages.
+  - Remove the commented-out RUN_PAUSE blocks.
+
+Check
+  Every transition that worked before still works, including pause/resume from the user
+  input module and the stop at -t. Each illegal transition gives exactly one clear message.
+
+
+-----------------------------------------------------------------------------------------
+5. PER-MODULE QUEUES AND A FRAMEWORK END-OF-RUN SIGNAL        effort: medium  risk: medium
+-----------------------------------------------------------------------------------------
+
+Problem
+  - All modules' data queues share one global lock, mux_buffer (include/plrsController.h:176,
+    used in PushToBuffer/PullFromBuffer, src/plrsController.cpp:829-857). At high event
+    rates every module contends for it.
+  - Buffers are bare void* (circular_buffer<void*> in the Module struct). Who owns a
+    buffer, and what type it is, is only a convention, so mistakes are found at runtime
+    or not at all.
+  - There is no framework-level end-of-run marker. Every module set invents its own, e.g.
+    saberdaq sends an empty SaberDAQData header at PostRun so that downstream modules know
+    the stream ended.
+
+Fix
+  - Give each module its own queue with its own mutex + condition_variable. This also
+    serves item 3.
+  - For strictly one-producer/one-consumer links, a lock-free SPSC ring is an option, but
+    a mutex per queue is probably enough.
+  - Keep the void* API for compatibility, and add a framework end-of-stream token, e.g. a
+    reserved sentinel pointer plrsEndOfRun, or a separate "stream closed" flag on the queue.
+    Modules can then wait until "data available or stream closed".
+  - Optional later: a typed wrapper (template PushToBuffer<T>/PullFromBuffer<T>) or a small
+    buffer-pool class that owns the buffers and returns them on Deconfigure. Buffers are
+    then always freed, including on error paths.
+
+Check
+  demo1 and saberdaq (SaberSimDAQ + recorder + graphics) run unchanged. A throughput test
+  with 3-4 chained modules shows no lock contention.
+
+
+-----------------------------------------------------------------------------------------
+6. ORDERED START AND STOP ALONG THE DATA FLOW                 effort: medium  risk: medium
+-----------------------------------------------------------------------------------------
+
+Problem
+  ChangeState (src/plrsController.cpp:556) sets the new state on all modules at once, in
+  no particular order. A DAQ has a natural ordering:
+  - at start, consumers (recorder, graphics) should be running before the producer (daq)
+    starts pushing data;
+  - at stop, the producer should stop first, and the consumers then drain the queues
+    before PostRun.
+  Today modules get this right by convention (saberdaq: template event at Configure,
+  end-of-run header at PostRun). A new module written without knowing the convention can
+  lose the last events of a run or see data before PreRun.
+
+Fix
+  - The controller already knows the data flow from next_module / next. Order modules
+    from producers to consumers, ignoring the edge that loops buffers back to the producer.
+  - RUN: apply in consumer -> producer order (wait for each stage before the next).
+  - Stopping (RUN -> CONFIG): apply in producer -> consumer order. With item 5, each
+    consumer finishes when its input stream is closed and empty.
+  - Other transitions can stay "all at once".
+  - Make the ordering optional, e.g. [polaris] ordered_transitions = true, at least
+    until it is proven.
+
+Check
+  With a deliberately slow recorder, no events are lost at stop. The number recorded
+  equals the number produced.
+
+
+-----------------------------------------------------------------------------------------
+7. RECOVERY FROM ERROR (RESET TRANSITION)                     effort: medium  risk: medium
+-----------------------------------------------------------------------------------------
+
+Problem
+  ERROR is terminal. When any module reports ERROR, every module cleans up
+  (src/plrsStateMachine.cpp:333-342) and the program exits. One transient hardware fault
+  (VME bus error, digitizer busy) therefore ends the session; the operator has to restart
+  polaris, and long unattended runs stop entirely.
+
+Fix
+  - Add ERROR -> INIT ("reset"). Modules undo what they had done
+    (PostRun/Deconfigure as now), clear their error and report INIT.
+  - The controller can then re-configure and start a new run.
+  - Trigger it from a user command (/ctrl/reset) and optionally automatically, e.g.
+    [polaris] max_auto_restarts = 3.
+  - Requires the cleanup in the ERROR branch of EventLoop to leave modules in a reusable
+    state. Today it is written for exit only.
+
+Check
+  A test module that fails in Run once is recovered by "reset", and the next run completes.
+
+
+-----------------------------------------------------------------------------------------
+8. REMOVE DEAD CODE                                           effort: small   risk: low
+-----------------------------------------------------------------------------------------
+
+  - plrsStateMachine::ConfigDataFlow (src/plrsStateMachine.cpp:364, commented out) and the
+    call at :201.
+  - addr_nxt / addr_prv (include/plrsStateMachine.h:234-237): never set by the framework.
+    Check external modules (saberdaq) before removing them, since they may use them.
+  - The commented-out RUN_PAUSE branches in EventLoop (:286, :297-330); covered by item 4.
+  - WaitForState's max_try parameter (unused default 0xfffff); covered by item 3.
+  - The commented GetNextID/GetPrevID/GetVersion declarations in plrsStateMachine.h.
+  - The unused wait_time parameter of ChangeState was already replaced by a timeout in
+    commit 15add4a.
+
+
+ALTERNATIVES CONSIDERED (NOT RECOMMENDED NOW)
+---------------------------------------------
+
+  - Message-driven modules (actor model): each module has one inbox, and state changes,
+    commands and data all arrive as messages. This removes most of the problems in items
+    1, 3, 4 and 5 by construction, but it is close to a rewrite and breaks the module
+    interface.
+  - A state-machine library (Boost.SML / Boost.MSM): gives a declarative transition table,
+    but adds a dependency for something item 4 does in ~30 lines.
+
+Both would cost compatibility with existing modules for gains that items 1-8 mostly
+deliver within the current design.
