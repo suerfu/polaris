@@ -50,19 +50,20 @@ This will copy *polaris* libraries and executables to /usr/local directory.
 
 The syntax for running *polaris* main program is:
 
-    polaris --cfg config-file.cfg --foo bar0 bar1
+    polaris --cfg config-file.toml --foo bar0 bar1
 
-where config-file.cfg contains information about
+where config-file.toml (a [TOML](https://toml.io) file) contains information about
 1. where to find the libraries containing user modules, and
 2. custom parameters passed to the user modules.
 
 Modules should be created by inheriting from plrs StateMachine such that all modules consistently and coherently follow a number of global rules.
 
-Additional arbitrary arguments can be passed along through the commandline interface. In the above case, the additional argument is equivalent to the following line in the config file
+Additional arbitrary arguments can be passed along through the commandline interface. In the above case, the additional argument is equivalent to the following lines in the config file
 
-    /cmdl/foo : bar0 bar1,
+    [cmdl]
+    foo = ["bar0", "bar1"]
 
-These values (bar0, bar1) is stored as array of strings and transformed depending on the type of the data by different Get methods. For details, please refer to later section on ConfigParser.
+and is accessed as /cmdl/foo. These values (bar0, bar1) are stored as an array of strings and transformed depending on the type of the data by different Get methods. For details, please refer to later section on ConfigParser.
 
 ## Creating Custom Module
 
@@ -140,62 +141,51 @@ int GetNextID()
 int GetPrevID()
 ```
 These two IDs corresponds to the modules specified in config file with the key word next_module and prev_module, respectively. In this case, a config file will look like the following:
-```
-module {
-    module1 {
-        next_module : xxx,
-        prev_module : yyy
-    }
-    module2 {
-        next_module : xxx,
-        prev_module : yyy
-    }
-}
+```toml
+[module.module1]
+next_module = "xxx"
+prev_module = "yyy"
+
+[module.module2]
+next_module = "xxx"
+prev_module = "yyy"
 ```
 
 #### Writing Configuration Files
 
-Polaris obtains many essential informations via configuration files users specify. In genetal, the configuration file should follow the following structure:
+Polaris obtains many essential informations via configuration files users specify. Configuration files use the [TOML](https://toml.io) format and should follow the following structure:
 
-```
-par0 : val0_0 val0_1 ... val0_n,
-    # These are global parameters (key value pairs).
-    # The values are registered as arrays so multiple values can be specified.
+```toml
+par0 = ["val0_0", "val0_1"]
+    # These are global parameters (key value pairs), accessed as /par0.
 
-module {
-    # keyword module indicates that the followings are modules to be loaded from dynamic libraries.
-    
-    mod0 {
-        lib : /path/to/library/libxxx.so,
-            # this is the shared library from where module is loaded.
-        fcn : Function,
-            # the name of the class object to be loaded from the library.
-        enable : true,
-            # if set to false, it won't be loaded.
-        next_module : mod1,
-            # the name of the next module in the data flow pipeline.
-            # one can also use next instead of next_module as the key.
-        prev_module : mod2,
-            # the name of the previous module in the data flow pipeline.
-            # one can also use prev instead of prev_module as the key.
-            # Note that above two modules are completely voluntary and user is not obliged to use them.
-            # Users are welcome to specify and configure data flow in other ways as long as the module name is passed to user functions.
-        par1 : val1
-            # User custom parameters.
-            # This parameter will be accessed as GetXXX("/module/mod0/par1", default_value).
-            # Depending on the type of data, XXX can be Int, Float, String or Bool.
-            # Default value is returtned when trying to access a parameter that is not specified.
-    }
-}
+# Tables under [module.<name>] are modules to be loaded from dynamic libraries.
+[module.mod0]
+lib = "/path/to/library/libxxx.so"  # the shared library from where the module is loaded.
+fcn = "Function"                    # the name of the class object to be loaded from the library.
+enable = true                       # if set to false, it won't be loaded.
+next_module = "mod1"
+    # the name of the next module in the data flow pipeline.
+    # one can also use next instead of next_module as the key.
+prev_module = "mod2"
+    # the name of the previous module in the data flow pipeline.
+    # one can also use prev instead of prev_module as the key.
+    # Note that above two parameters are completely voluntary and user is not obliged to use them.
+par1 = 42
+    # User custom parameters.
+    # This parameter will be accessed as GetXXX("/module/mod0/par1", default_value).
+    # Depending on the type of data, XXX can be Int, Float, Double, String or Bool.
+    # Default value is returned when trying to access a parameter that is not specified.
 ```
 
-Config file should also follow a number of rules:
-  * Comments start with #
-  * Key names (parameter name) and values cannot contain space.
-  * Directories can be nested with { } (directory module is a special directoty).
-  * Between parameter names and values there should be either a semicolon(:) or equal sign(=), which is separated from adjacent characters by space.
-  * Each lines end with a comma(,), unless the line is the last line in a directory.
-  * Multiple values can be passed by using space between different values.
+Notes on the format:
+  * Comments start with # and may also follow a value on the same line.
+  * Strings are quoted (`"..."`); numbers and `true`/`false` are not. Arrays are written as `[a, b, c]`.
+  * Nested directories are TOML tables: `[module.mod0]` corresponds to the directory /module/mod0/.
+  * Integers may be written in hex (`0xff`), octal (`0o17`) or binary (`0b101`); `_` may be used as a digit separator.
+  * Getters convert types where it makes sense: `GetString` works on numbers, and `GetInt` works on numeric strings such as commandline values.
+  * Another file can be merged into a table with `include = "other.toml"` (or an array of file names). Paths are relative to the including file, and keys written next to `include` take precedence.
+  * Syntax errors are reported with file name, line and column, and polaris exits instead of running with a partial configuration.
 
 ### Example
 
@@ -207,7 +197,7 @@ to compile the Serial libraries needed in the tests.
 
 To execute the test application, type
 
-    polaris --cfg cfg/random.cfg --output foo.txt
+    polaris --cfg demo1/demo1.toml --output foo.txt
 
 which reads random numbers from /dev/random and increment/decrement previous data depending on the eveness/oddness of the random number, therefore simulating 'random walk'.
 

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.14)
 project(polaris)
 
 # Add /usr/local/lib/cmake to the CMAKE_PREFIX_PATH
@@ -15,6 +15,19 @@ set(CMAKE_CXX_FLAGS "-Wall")
 # Include directories
 include_directories(include)
 
+# TOML parser (header-only, used privately by ConfigParser).
+# Uses an installed toml11 if available, otherwise downloads it at configure time.
+find_package(toml11 4 QUIET)
+if(NOT toml11_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(toml11
+        GIT_REPOSITORY https://github.com/ToruNiina/toml11.git
+        GIT_TAG        v4.4.0
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(toml11)
+endif()
+
 # Collect source files
 file(GLOB CPP_FILES "src/*.cpp")
 
@@ -27,7 +40,8 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
 )
 
 # Linker flags
-target_link_libraries(${PROJECT_NAME} pthread dl)
+target_link_libraries(${PROJECT_NAME} PRIVATE toml11::toml11)
+target_link_libraries(${PROJECT_NAME} PUBLIC pthread dl)
 
 # Build the executable
 add_executable(${PROJECT_NAME}_bin exe/${PROJECT_NAME}.cpp)
@@ -37,6 +51,17 @@ set_target_properties(${PROJECT_NAME}_bin PROPERTIES
     )
 
 target_link_libraries(${PROJECT_NAME}_bin ${PROJECT_NAME})
+
+# Tests
+option(POLARIS_BUILD_TESTS "Build polaris unit tests" ON)
+if(POLARIS_BUILD_TESTS)
+    enable_testing()
+    add_executable(testConfigParser exe/test/testConfigParser.cpp)
+    target_link_libraries(testConfigParser ${PROJECT_NAME})
+    add_test(NAME ConfigParser
+        COMMAND testConfigParser ${CMAKE_CURRENT_SOURCE_DIR}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endif()
 
 # Installation prefix
 set(INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}" CACHE PATH "Installation directory prefix")

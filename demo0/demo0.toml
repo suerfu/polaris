@@ -1,0 +1,10 @@
+# Polaris configuration file (TOML format, see https://toml.io).
+#
+# 1) comments start with #.
+# 2) modules are tables under [module.<name>]; parameters are written as key = value.
+# 3) strings are quoted; numbers and true/false are not; arrays are written as [a, b, c].
+# 4) inside a module, a parameter is accessed as GetXXX("/module/<name>/<key>", default_value).
+
+[module.daq]
+fcn = "plrsModuleDAQ"
+enable = true

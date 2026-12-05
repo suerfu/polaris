@@ -1,1093 +1,894 @@
 #include "ConfigParser.h"
+#include "plrsLogger.h"
+
+#include <toml.hpp>
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
-#include <string>
-#include <queue>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <mutex>
+#include <sstream>
+#include <stdexcept>
 
-using std::endl;
-using std::string;
+#include <climits>
+#include <unistd.h>
 
 
-// Default constructor, only initialize mutex.
-ConfigParser::ConfigParser(){
-    Initialize();
-    last_print = 0;
+namespace {
+
+typedef toml::ordered_value value_t;
+typedef toml::ordered_table table_t;
+typedef toml::ordered_array array_t;
+
+typedef std::vector<std::string> keys_t;
+
+
+void Log( const std::string& msg, VERBOSITY v ){
+    plrsLogger::Instance().Print( "ConfigParser : "+msg+"\n", v );
 }
 
 
-// Constructor with filename as argument. The parameters in the file specified is loaded into the file.
-ConfigParser::ConfigParser( const char* filename){
-    Initialize();
-    LoadFile( filename);
+//------- path handling -------------------------------------------------------
+
+//! Splits "/a/b/c" into {"a","b","c"}. Empty components are ignored.
+keys_t SplitPath( const std::string& path ){
+    keys_t keys;
+    std::string cur;
+    for( char c : path ){
+        if( c=='/' ){
+            if( !cur.empty() ) keys.push_back( cur );
+            cur.clear();
+        }
+        else
+            cur += c;
+    }
+    if( !cur.empty() ) keys.push_back( cur );
+    return keys;
 }
 
 
+//! Joins {"a","b"} into "/a/b/". Root is "/".
+std::string JoinDir( const keys_t& keys ){
+    std::string s = "/";
+    for( const std::string& k : keys )
+        s += k + "/";
+    return s;
+}
 
-// Constructor with commandline arguments. Commandlines are also treated as configuration parameters.
-// The argument specified with --cfg is loaded as config file. Others loaded with directory /cmdl/
-ConfigParser::ConfigParser( int argc, char* argv[]){
-    Initialize();
+
+std::string JoinPath( const keys_t& keys ){
+    std::string s;
+    for( const std::string& k : keys )
+        s += "/" + k;
+    return s.empty() ? "/" : s;
+}
+
+
+const value_t* Lookup( const value_t& root, const keys_t& keys ){
+    const value_t* cur = &root;
+    for( const std::string& k : keys ){
+        if( !cur->is_table() )
+            return nullptr;
+        const table_t& t = cur->as_table();
+        table_t::const_iterator it = t.find( k );
+        if( it==t.end() )
+            return nullptr;
+        cur = &it->second;
+    }
+    return cur;
+}
+
+
+//! Returns the table at keys, creating tables as needed. Throws if a non-table is in the way.
+value_t& GetOrCreateTable( value_t& root, const keys_t& keys ){
+    value_t* cur = &root;
+    for( const std::string& k : keys ){
+        table_t& t = cur->as_table();
+        if( !t.contains( k ) )
+            t.emplace( k, value_t( table_t() ) );
+        cur = &t.at( k );
+        if( !cur->is_table() )
+            throw std::runtime_error( k+" is a parameter, not a directory" );
+    }
+    return *cur;
+}
+
+
+//------- type conversion -----------------------------------------------------
+
+std::string Lower( std::string s ){
+    for( char& c : s ) c = static_cast<char>( std::tolower( static_cast<unsigned char>(c) ) );
+    return s;
+}
+
+
+bool ToStr( const value_t& v, std::string& out ){
+    switch( v.type() ){
+        case toml::value_t::string   : out = v.as_string(); return true;
+        case toml::value_t::integer  : out = std::to_string( v.as_integer() ); return true;
+        case toml::value_t::boolean  : out = v.as_boolean() ? "true" : "false"; return true;
+        case toml::value_t::floating :
+        case toml::value_t::offset_datetime :
+        case toml::value_t::local_datetime :
+        case toml::value_t::local_date :
+        case toml::value_t::local_time : out = toml::format( v ); return true;
+        default : return false;
+    }
+}
+
+
+//! Parses an integer from a string using TOML conventions: decimal, or 0x / 0o / 0b prefixes.
+bool StrToInt( const std::string& s0, long long& out ){
+    std::string s = s0;
+    s.erase( std::remove( s.begin(), s.end(), '_' ), s.end() );
+    if( s.empty() ) return false;
+
+    size_t pos = ( s[0]=='+' || s[0]=='-' ) ? 1 : 0;
+    int base = 10;
+    if( s.size()>pos+2 && s[pos]=='0' ){
+        char p = static_cast<char>( std::tolower( s[pos+1] ) );
+        if( p=='x' ) base = 16;
+        else if( p=='o' ) base = 8;
+        else if( p=='b' ) base = 2;
+        if( base!=10 ) s.erase( pos, 2 );
+    }
+
+    errno = 0;
+    char* end = nullptr;
+    long long r = std::strtoll( s.c_str(), &end, base );
+    if( errno!=0 || end==s.c_str() || *end!='\0' )
+        return false;
+    out = r;
+    return true;
+}
+
+
+bool StrToDouble( const std::string& s0, double& out ){
+    std::string s = s0;
+    s.erase( std::remove( s.begin(), s.end(), '_' ), s.end() );
+    if( s.empty() ) return false;
+    errno = 0;
+    char* end = nullptr;
+    double r = std::strtod( s.c_str(), &end );
+    if( errno==ERANGE || end==s.c_str() || *end!='\0' )
+        return false;
+    out = r;
+    return true;
+}
+
+
+bool ToInt( const value_t& v, long long& out ){
+    switch( v.type() ){
+        case toml::value_t::integer : out = v.as_integer(); return true;
+        case toml::value_t::floating : {
+            double d = v.as_floating();
+            if( d!=static_cast<double>( static_cast<long long>(d) ) )
+                return false;   // refuse to silently truncate 3.5 to 3
+            out = static_cast<long long>(d);
+            return true;
+        }
+        case toml::value_t::string : return StrToInt( v.as_string(), out );
+        default : return false;
+    }
+}
+
+
+bool ToDouble( const value_t& v, double& out ){
+    switch( v.type() ){
+        case toml::value_t::floating : out = v.as_floating(); return true;
+        case toml::value_t::integer : out = static_cast<double>( v.as_integer() ); return true;
+        case toml::value_t::string : return StrToDouble( v.as_string(), out );
+        default : return false;
+    }
+}
+
+
+bool ToBool( const value_t& v, bool& out ){
+    switch( v.type() ){
+        case toml::value_t::boolean : out = v.as_boolean(); return true;
+        case toml::value_t::integer : out = v.as_integer()!=0; return true;
+        case toml::value_t::string : {
+            std::string s = Lower( v.as_string() );
+            if( s=="true" || s=="yes" || s=="on" || s=="1" ){ out = true; return true; }
+            if( s=="false" || s=="no" || s=="off" || s=="0" ){ out = false; return true; }
+            return false;
+        }
+        default : return false;
+    }
+}
+
+
+std::string Describe( const value_t& v ){
+    std::string s;
+    if( ToStr( v, s ) ) return "'"+s+"'";
+    return v.is_table() ? "a directory" : "an array";
+}
+
+
+//! Converts value v (or each element if v is an array) with conv. Unconvertible elements are reported and skipped.
+template < class T, class R >
+std::vector<T> ConvertArray( const value_t* v, const std::string& name, const char* type,
+                             bool (*conv)( const value_t&, R& ) ){
+    std::vector<T> ret;
+    if( v==nullptr || v->is_table() )
+        return ret;
+
+    std::vector<const value_t*> elems;
+    if( v->is_array() )
+        for( const value_t& e : v->as_array() ) elems.push_back( &e );
+    else
+        elems.push_back( v );
+
+    for( const value_t* e : elems ){
+        R r;
+        if( conv( *e, r ) )
+            ret.push_back( static_cast<T>( r ) );
+        else
+            Log( "Error: element "+Describe( *e )+" of "+name+" is not a valid "+type, ERR );
+    }
+    return ret;
+}
+
+
+//! Returns the scalar at name (first element if it is an array), or nullptr.
+const value_t* Scalar( const value_t* v ){
+    if( v==nullptr || v->is_table() )
+        return nullptr;
+    if( v->is_array() )
+        return v->as_array().empty() ? nullptr : &v->as_array().front();
+    return v;
+}
+
+
+//------- merging and loading -------------------------------------------------
+
+//! Recursively merges src into dst. Values in src override values in dst, except that tables are merged.
+void Merge( value_t& dst, const value_t& src, const std::string& path ){
+    table_t& d = dst.as_table();
+    for( const auto& kv : src.as_table() ){
+        table_t::iterator it = d.find( kv.first );
+        if( it!=d.end() && it->second.is_table() && kv.second.is_table() )
+            Merge( it->second, kv.second, path+kv.first+"/" );
+        else{
+            if( it!=d.end() )
+                Log( "Parameter "+path+kv.first+" is redefined", DETAIL );
+            d[ kv.first ] = kv.second;
+        }
+    }
+}
+
+
+std::string DirName( const std::string& path ){
+    size_t pos = path.rfind( '/' );
+    return pos==std::string::npos ? "" : path.substr( 0, pos+1 );
+}
+
+
+std::string Canonical( const std::string& path ){
+    char buf[PATH_MAX];
+    return realpath( path.c_str(), buf ) ? std::string( buf ) : path;
+}
+
+
+std::string ReadFile( const std::string& filename ){
+    std::ifstream file( filename.c_str() );
+    if( !file.is_open() )
+        throw std::runtime_error( "cannot open file "+filename );
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    return buffer.str();
+}
+
+
+//! Makes every float print in its shortest exact decimal form (e.g. 3.14e-2 prints as 0.0314).
+//! toml11 keeps the written style of scientific floats with an off-by-one precision,
+//! so without this the text would grow by one digit on every format/parse round trip.
+void NormalizeFloats( value_t& v ){
+    if( v.is_table() ){
+        for( auto& kv : v.as_table() ) NormalizeFloats( kv.second );
+    }
+    else if( v.is_array() ){
+        for( value_t& e : v.as_array() ) NormalizeFloats( e );
+    }
+    else if( v.is_floating() ){
+        double d = v.as_floating();
+        toml::floating_format_info& fmt = v.as_floating_fmt( std::nothrow );
+        fmt.fmt = toml::floating_format::defaultfloat;
+        fmt.prec = std::numeric_limits<double>::max_digits10;
+        for( int p=1; p<std::numeric_limits<double>::max_digits10; ++p ){
+            std::ostringstream ss;
+            ss.precision( p );
+            ss << d;
+            if( std::strtod( ss.str().c_str(), nullptr )==d ){
+                fmt.prec = static_cast<std::size_t>( p );
+                break;
+            }
+        }
+    }
+}
+
+
+//! Parses TOML text; name is used in error messages. Throws toml::syntax_error on failure.
+value_t ParseText( const std::string& text, const std::string& name ){
+    std::istringstream is( text );
+    value_t v = toml::parse<toml::ordered_type_config>( is, name );
+    NormalizeFloats( v );
+    return v;
+}
+
+
+const char* const INCLUDE_KEY = "include";
+
+
+//! Replaces every `include = "file"` (or array of files) in tbl and its sub-tables
+//! with the contents of those files. Keys written next to the include override the included ones.
+void ResolveIncludes( value_t& tbl, const std::string& base_dir, keys_t& stack, std::string& raw_text );
+
+
+value_t ParseFileWithIncludes( const std::string& filename, keys_t& stack, std::string& raw_text ){
+    std::string canon = Canonical( filename );
+    if( std::find( stack.begin(), stack.end(), canon )!=stack.end() )
+        throw std::runtime_error( "recursive include of "+filename );
+
+    std::string text = ReadFile( filename );
+    value_t v = ParseText( text, filename );
+
+    if( !raw_text.empty() )
+        raw_text += "\n# ===== " + filename + " =====\n";
+    raw_text += text;
+
+    stack.push_back( canon );
+    ResolveIncludes( v, DirName( filename ), stack, raw_text );
+    stack.pop_back();
+    return v;
+}
+
+
+void ResolveIncludes( value_t& tbl, const std::string& base_dir, keys_t& stack, std::string& raw_text ){
+    if( !tbl.is_table() )
+        return;
+
+    for( auto& kv : tbl.as_table() )
+        if( kv.first!=INCLUDE_KEY )
+            ResolveIncludes( kv.second, base_dir, stack, raw_text );
+
+    table_t& t = tbl.as_table();
+    if( !t.contains( INCLUDE_KEY ) )
+        return;
+
+    keys_t files;
+    const value_t& inc = t.at( INCLUDE_KEY );
+    if( inc.is_string() )
+        files.push_back( inc.as_string() );
+    else if( inc.is_array() ){
+        for( const value_t& e : inc.as_array() ){
+            if( !e.is_string() )
+                throw std::runtime_error( "include must be a file name or an array of file names" );
+            files.push_back( e.as_string() );
+        }
+    }
+    else
+        throw std::runtime_error( "include must be a file name or an array of file names" );
+    t.erase( INCLUDE_KEY );
+
+    value_t merged( (table_t()) );
+    for( const std::string& f : files ){
+        std::string path = ( !f.empty() && f[0]=='/' ) ? f : base_dir + f;
+        Log( "Including "+path, DEBUG );
+        Merge( merged, ParseFileWithIncludes( path, stack, raw_text ), "/" );
+    }
+    Merge( merged, tbl, "/" );
+    tbl = merged;
+}
+
+
+//------- serialization -------------------------------------------------------
+
+const uint32_t SERIAL_HEADER = 0xcc1234cc;
+const uint32_t SERIAL_VERSION = 1;  // version 1: header, version, length, TOML text, header
+
+}   // anonymous namespace
+
+
+
+struct ConfigParser::Impl {
+    mutable std::recursive_mutex mtx;
+    value_t root;
+    std::string raw_text;
+
+    Impl() : root( table_t() ){}
+
+    //! Appends value at path keys. An existing scalar becomes an array.
+    void Add( const keys_t& keys, const value_t& v ){
+        if( keys.empty() )
+            throw std::runtime_error( "empty parameter name" );
+        value_t& parent = GetOrCreateTable( root, keys_t( keys.begin(), keys.end()-1 ) );
+        table_t& t = parent.as_table();
+        const std::string& key = keys.back();
+
+        if( !t.contains( key ) ){
+            t.emplace( key, v );
+            return;
+        }
+        value_t& cur = t.at( key );
+        if( cur.is_table() )
+            throw std::runtime_error( JoinPath( keys )+" is a directory" );
+        if( !cur.is_array() ){
+            array_t a;
+            a.push_back( cur );
+            cur = value_t( a );
+        }
+        cur.as_array().push_back( v );
+    }
+};
+
+
+
+ConfigParser::ConfigParser() : impl( new Impl ){}
+
+
+ConfigParser::ConfigParser( const char* filename ) : impl( new Impl ){
+    LoadFile( filename );
+}
+
+
+ConfigParser::ConfigParser( int argc, char* argv[] ) : impl( new Impl ){
     LoadCmdl( argc, argv );
 }
 
 
-string ConfigParser::ReadFileToString( const std::string& filePath ){
-    std::ifstream fileStream(filePath);
-    if (!fileStream.is_open()) {
-        throw std::runtime_error("Could not open file");
+ConfigParser::~ConfigParser(){}
+
+
+ConfigParser::ConfigParser( const ConfigParser& rhs ) : impl( new Impl ){
+    std::lock_guard<std::recursive_mutex> lock( rhs.impl->mtx );
+    impl->root = rhs.impl->root;
+    impl->raw_text = rhs.impl->raw_text;
+}
+
+
+ConfigParser& ConfigParser::operator=( const ConfigParser& rhs ){
+    if( this==&rhs )
+        return *this;
+    value_t root;
+    std::string raw;
+    {
+        std::lock_guard<std::recursive_mutex> lock( rhs.impl->mtx );
+        root = rhs.impl->root;
+        raw = rhs.impl->raw_text;
     }
-
-    std::stringstream buffer;
-    buffer << fileStream.rdbuf();
-    return buffer.str();
-}
-
-void ConfigParser::Serialize( ostream& os){
-
-    uint32_t header = 0xcc1234cc;
-        // header to indicate the following is config file and to indicate its endianess
-    uint32_t len = 0;
-        // length of strings to write.
-
-    map< string, map<string, vector<string> > >::iterator itr1;
-    map< string, vector<string> >::iterator itr2;
-    vector< string >::iterator itr3;
-
-    // --- calculate how many bytes of data to write ---
-
-    uint32_t bytes = 2*sizeof( header );
-    uint32_t version = 0x0;
-    bytes += sizeof( version);
-
-    for( itr1=parameters.begin(); itr1!=parameters.end(); ++itr1){
-
-        len = (itr1->first).length();
-        bytes += sizeof(len);
-        bytes += len;
-
-        len = itr1->second.size();
-        bytes += sizeof(len);
-
-        for( itr2=itr1->second.begin(); itr2!=itr1->second.end(); ++itr2){
-            
-            // write size of parameter string in binary form
-            len = (itr2->first).length();
-            bytes += sizeof(len);
-            bytes += len;
-
-            // write the number of string values to follow
-            len = (itr2->second).size();
-            bytes += sizeof(len);
-
-            for( itr3=itr2->second.begin(); itr3!=itr2->second.end(); ++itr3 ){
-                len = itr3->length();
-                bytes += sizeof(len);
-                bytes += len;
-            }
-        }
-    }
-    bytes += sizeof( header );
-
-    // --- write actual header and the contents of the parameters
-
-    os.write( reinterpret_cast<char*>( &header ), sizeof( header) );
-    os.write( reinterpret_cast<char*>( &bytes), sizeof(bytes));
-    os.write( reinterpret_cast<char*>( &version), sizeof(version));
-
-
-    for( itr1=parameters.begin(); itr1!=parameters.end(); ++itr1){
-
-        // write the size of directory string in binary
-        len = (itr1->first).length();
-        os.write( reinterpret_cast<char*>( &len ), sizeof( len) );
-
-        // write the actual directory in char stream
-        os.write( itr1->first.c_str(), len );
-
-        // write number of parameters under the directory
-        len = itr1->second.size();
-        os.write( reinterpret_cast<char*>( &len), sizeof(len));
-
-        for( itr2=itr1->second.begin(); itr2!=itr1->second.end(); ++itr2){
-            
-            // write size of parameter string in binary form
-            len = (itr2->first).length();
-            os.write( reinterpret_cast<char*>( &len ), sizeof( len) );
-
-            // write the parameter name in stream
-            os.write( itr2->first.c_str(), len );
-
-            // write the number of string values to follow
-            len = (itr2->second).size();
-            os.write( reinterpret_cast<char*>( &len ), sizeof( len) );
-
-            for( itr3=itr2->second.begin(); itr3!=itr2->second.end(); ++itr3 ){
-                len = itr3->length();
-                os.write( reinterpret_cast<char*>( &len ), sizeof( len) );
-                os.write( itr3->c_str(), len );
-            }
-        }
-    }
-
-    os.write( reinterpret_cast<char*>( &header ), sizeof( header) );
-}
-
-
-
-void ConfigParser::Deserialize( istream& is){
-
-    uint32_t header = 0;
-        // header to indicate the following is config file
-    uint32_t len = 0;
-        // length of strings to read.
-    uint32_t bytes = 0;
-        // total number of bytes in header
-    uint32_t bytes_read = 0;
-        // total number of bytes read
-    uint32_t version = 0;
-        // version control
-
-    is.read( reinterpret_cast<char*>( &header), sizeof(header));
-    bytes_read += sizeof(header);
-
-    if( header!=0xcc1234cc ){
-        Print( "Wrong endianess\n", ERR);
-        return;
-    }
-        //change_endian = false;
-
-    is.read( reinterpret_cast<char*>( &bytes), sizeof(bytes));
-        // total number of bytes to be extracted
-    bytes_read += sizeof(bytes);
-
-    is.read( reinterpret_cast<char*>( &version), sizeof(version));
-        // total number of bytes to be extracted
-    bytes_read += sizeof(version);
-
-    uint32_t nparam, nval;
-
-    string dir;
-    while( bytes_read < bytes-sizeof(header) ){
-
-        is.read( reinterpret_cast<char*>( &len), sizeof(len));
-        bytes_read += sizeof(len);
-        dir = string( len, ' ');
-        is.read( &dir[0], len);
-        bytes_read += len;
-
-        is.read( reinterpret_cast<char*>( &nparam), sizeof(nparam));
-        bytes_read += sizeof(nparam);
-
-        map< string, vector< string > > subparam;
-            // map to store parameter name, value-array pairs
-
-        string param;
-            // string to store parameter name
-        for( unsigned int i=0; i<nparam; i++){
-            is.read( reinterpret_cast<char*>( &len), sizeof(len));
-            bytes_read += sizeof(len);
-            param = string( len, ' ');
-            is.read( &param[0], len);
-            bytes_read += len;
-            
-            is.read( reinterpret_cast<char*>( &nval), sizeof(nval));
-            bytes_read += sizeof(nval);
-
-
-            vector< string > val;
-                // vector to store values
-            for( unsigned int j=0; j<nval; j++){
-                string temp;
-                is.read( reinterpret_cast<char*>( &len), sizeof(len));
-                bytes_read += sizeof(len);
-                temp = string( len, ' ');
-                is.read( &temp[0], len);
-                bytes_read += len;
-                val.push_back( temp );
-            }
-
-            subparam[param] = val;
-            parameters[dir] = subparam;
-        }
-    }
-
-    is.read( reinterpret_cast<char*>( &header), sizeof(len));
-}
-
-
-// Initialize function so that one does not repeat code in overloaded constructor.
-void ConfigParser::Initialize(){
-    pthread_mutex_init( &mutex_map, 0);
-    pthread_mutex_init( &mutex_cout, 0);
-                                // initialize all mutex object
-    SetVerbosity( INFO);        // default verbosity level
-
-    directory.push_back( "/" ); // add root directory
-}
-
-
-// Destructor.
-ConfigParser::~ConfigParser(){
-    pthread_mutex_destroy( &mutex_map);
-    log.close();
-}
-
-
-// Copy constructor
-ConfigParser::ConfigParser( const ConfigParser& rhs){
-    Initialize();
-    verb = rhs.verb;
-    parameters = rhs.parameters;
-    file_loaded = rhs.file_loaded;
-}
-
-
-// Assignment operator
-ConfigParser& ConfigParser::operator= ( const ConfigParser& rhs){
-    Initialize();
-    parameters = rhs.parameters;
-    file_loaded = rhs.file_loaded;
-    verb = rhs.verb;
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    impl->root = root;
+    impl->raw_text = raw;
     return *this;
 }
 
 
 
+//======= Operations on entire structure ======================================
 
-void ConfigParser::LoadCmdl( int argc, char* argv[]){
+int ConfigParser::LoadCmdl( int argc, char* argv[], const std::map<std::string, std::string>& aliases ){
 
-    // Check for the verbosity level specified through commandline and logging.
-    for( int i=1; i<argc; i++){
-        if( string( argv[i] ) == "-v" || string( argv[i] ) == "--verbose" || string( argv[i] ) == "--detail" )
-            SetVerbosity( DETAIL );
-        if( string( argv[i] ) == "-q" || string( argv[i] ) == "--quiet" )
-            SetVerbosity( ERR );
-        if( string( argv[i] ) == "-g" || string( argv[i] ) == "--debug" )
-            SetVerbosity( DEBUG );
-        if( (i+1<argc) && ( string( argv[i] ) == "--log") ){
-            Print( "Adding log file "+string(argv[i+1])+"\n", DEBUG);
-            AddLog( argv[i+1] );
+    Log( "Loading commandline arguments...", DEBUG );
+
+    value_t cmdl( (table_t()) );
+    keys_t cfg_files;
+
+    // A token is an option name if it starts with '-' and is not a negative number.
+    auto is_key = []( const char* s ){
+        return s[0]=='-' && s[1]!='\0' && !std::isdigit( static_cast<unsigned char>( s[1] ) ) && s[1]!='.';
+    };
+
+    for( int i=1; i<argc; ){
+        std::string key( argv[i++] );
+        key.erase( 0, key.find_first_not_of( '-' ) );
+
+        keys_t values;
+        size_t eq = key.find( '=' );
+        if( eq!=std::string::npos ){     // --key=value
+            values.push_back( key.substr( eq+1 ) );
+            key = key.substr( 0, eq );
         }
-    }
+        while( i<argc && !is_key( argv[i] ) )
+            values.push_back( argv[i++] );
 
-    Print( "Loading commandline arguments...\n", DEBUG);
+        if( key.empty() )
+            continue;
 
-    string cml = "/cmdl/";  // directory name to append to all commandline parameter names
-    string key, value;      // used to store directory name later
+        std::map<std::string, std::string>::const_iterator alias = aliases.find( key );
+        if( alias!=aliases.end() )
+            key = alias->second;
 
-    for( int i=1; i<argc; ){    // loop over all commandline arguments, excluding program name.
-        key = string( argv[i]);
-
-        // if it's a key, remove preceeding '-'
-        if( *key.begin()=='-' )
-            while( *key.begin()=='-' ) key.erase( key.begin() );   // remove preceeding - sign in parameter
-
-        ++i;
-        if( i< argc && argv[i][0]!='-' ){   // at least one parameter
-            do{
-                value = string( argv[i] );
-                // if the string does not begin with ", it is a simple word.
-                if( *value.begin()!='"'){
-                        ++i;
-                }
-                else{
-                    string temp = string( argv[i] );
-                    ++i;
-                    if( i>= argc )
-                        break;
-                    // keep appending string until another string ends with " but not with \".
-                    while( i<argc && ( temp.find('"', temp.length())==string::npos || temp.find( "\\\"", temp.length()-1)!=string::npos ) ){
-                        // did not find " or found \" at the end of string
-                        value += " "+temp;
-                        ++i;
-                    }
-                }
-                Print( "Adding key-value pair: key - "+cml+key+", value - "+value+"\n", DEBUG);
-                AddParameter( cml+key, value);
-            } while( i< argc && argv[i][0]!='-' );
+        table_t& t = cmdl.as_table();
+        if( values.empty() ){
+            if( !t.contains( key ) ) t.emplace( key, value_t( true ) );
         }
+        else if( values.size()==1 && !t.contains( key ) )
+            t.emplace( key, value_t( values[0] ) );
         else{
-            AddParameter( cml+key, "true");
-            Print( "Enabling parameter "+cml+key+"\n", DEBUG);
+            array_t a;
+            if( t.contains( key ) ){
+                const value_t& prev = t.at( key );
+                if( prev.is_array() ) a = prev.as_array();
+                else a.push_back( prev );
+            }
+            for( const std::string& v : values ) a.push_back( value_t( v ) );
+            t[ key ] = value_t( a );
         }
+        Log( "Commandline parameter /cmdl/"+key+( values.empty() ? "" : " : "+values.back() ), DEBUG );
 
-        if( (key=="cfg") || (key=="config") ){
-            LoadFile( value );              // if the parameter is a config file, then load all parameters from the file too.
-        }
+        if( key=="cfg" || key=="config" )
+            cfg_files.insert( cfg_files.end(), values.begin(), values.end() );
     }
+
+    int ret = 0;
+    for( const std::string& f : cfg_files )
+        if( LoadFile( f )<0 )
+            ret = -1;
+
+    // Merge commandline last so that it takes precedence over a [cmdl] table in a config file.
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    value_t wrapper( (table_t()) );
+    wrapper.as_table().emplace( "cmdl", cmdl );
+    Merge( impl->root, wrapper, "/" );
+    return ret;
 }
 
 
-// Load configuration file.
-int ConfigParser::LoadFile( const string& filename ){
+int ConfigParser::LoadFile( const std::string& filename ){
+    Log( "Loading configuration file "+filename, DEBUG );
+    try{
+        keys_t stack;
+        std::string raw;
+        value_t v = ParseFileWithIncludes( filename, stack, raw );
 
-    config_txt = ReadFileToString( filename );
-    cout << config_txt << endl;
-
-    // check if file opened successfully
-    ifstream file( filename.c_str(), std::ios_base::in );
-    if( !file.good() ){
-        Print( "Error: opening file "+filename, ERR);
-        parameters.clear();
-    	return -1;      // signal error if file cannot be opened.
+        std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+        Merge( impl->root, v, "/" );
+        if( !impl->raw_text.empty() )
+            impl->raw_text += "\n# ===== " + filename + " =====\n";
+        impl->raw_text += raw;
     }
-
-    // check if loading the same file
-    if( std::find( file_loaded.begin(), file_loaded.end(), filename)!= file_loaded.end() ){
-        Print( "Warning: attempting to load the same configuration file "+filename, ERR);
-    }
-    else
-        file_loaded.push_back( filename );
-
-    string key, val;        // to hold parameter name and value
-
-    string cur_dir = GetCurrentDir( directory );  // vector to keep track of current directory
-
-    while(file.good()){
-
-        // config file format is:
-        //  dir{
-        //      par1 : val1, par2 : val2, par3 : val3-1 val3-2 val3-3,
-        //  }
-
-	   	RmComment( file );      // remove any preceeding white lines, spaces and comments.
-	    file >> key;            // key should always hold current directory.
-        file >> std::ws;    // eat up white space in case format is dir + space + bracket
-
-        // New directory begin with style " directory{ " :
-
-        if( *key.rbegin()=='{' ){   // input starts a new directory
-            key.erase( key.end()-1 );
-            directory.push_back( key + "/" );
-            cur_dir = GetCurrentDir( directory );
-            file >> std::ws;
-        }
-
-        // New directory begin with style " directory { " :
-
-        else if( file.peek()== '{' ){
-            directory.push_back( key + "/" );
-            cur_dir = GetCurrentDir( directory );
-            file >> std::ws;
-            file.ignore( 10, '{' );    // eat up the { character and prepare for next.
-            file >> std::ws;
-        }
-
-        // New directory end:
-    	else if( key=="}" ){       // if string read is }, current directory is closed, and working dir readjust to parent directory
-    		directory.pop_back();
-            cur_dir = GetCurrentDir( directory );
-        }
-
-        else if( key=="$include" ){     // $include can be used to add parameters of another file under current directory.
-            val = GetQuotedString( file);
-            // file >> val;
-            LoadFile(val);
-        }
-
-        // Starting a parameter
-
-    	else{
-            if( !file )
-                break;
-
-            // input key is parameter parameter : value, parameter: value, parameter :value
-
-            if( *key.rbegin()!=':' && *key.rbegin()!='=' ){  // if input key does not end with : or =
-                char check_format;
-                check_format = file.peek();
-
-                if( check_format!= ':' && check_format!='=' ){
-                    Print( "Error: key " + key + " is not specified with : or = delimiter.\n", ERR);
-                    Clear();
-                    return -1;
-                }
-
-                else{
-                    file.ignore(1, check_format);
-                }
-            }
-
-            while( file.good() ){
-                //file >> val;    // keep loading new values.
-                val = GetQuotedString( file); 
-                if( val=="," )   // standalone comma, exit loop
-                    break;
-                else if( val=="}" ){
-                    directory.pop_back();
-                    break;
-                }
-                else{
-
-                    bool eol = false;
-                    if( *val.rbegin()==',' ){  // end with comma, remove comma
-                        val.erase( val.end()-1 );
-                        eol = true;
-                    }
-
-                    AddParameter( cur_dir+key, val);
-
-                    if( eol )
-                        break;
-                }
-            }
-    	}   // at this point one line of parameter should have been added to config parser map.
-    }
-
-    if(cur_dir!="/"){
-        Print( "Error: parameter directory didn't close.\n", ERR);
-        Clear();
+    catch( const std::exception& e ){
+        Log( "Error loading "+filename+":\n"+e.what(), ERR );
         return -1;
     }
-    
-    return parameters.size();   // return total number of directories registered.
-}
-
-
-// Read in a string inside a pair of quotation mark.
-string ConfigParser::GetQuotedString( istream& file ){
-    string val, temp;
-    if( file.good() )
-        file >> val;    // get initial input
-    else
-        return "";
-
-    while( 1 ){         // first test for a number of termination conditions
-        if( *val.begin()!='"'){      // if the word does not start with ", simply return it.
-            return val;
-        }
-
-        if( *val.rbegin()=='}' )    // end of directory
-            break;
-
-        if( val.find( "\",", val.length()-2)!=string::npos && val.find( "\\\",", val.length()-3)==string::npos )
-            // string ends with ", but not with \",
-            break;
-
-        if( val.find( '"', val.length()-1) != string::npos && val.find("\\\"", val.length()-2)==string::npos)
-            // as long as current value does not terminate with ", keep loading words
-            break;
-
-        string temp;
-        file >> temp;
-        val += " "+temp;
-    }
-    return val;
-}
-
-
-//! Return the current directory in config file.
-string ConfigParser::GetCurrentDir( vector<string> s ){
-    string dir;
-    for(std::vector<string>::iterator itr = s.begin(); itr!=s.end(); itr++)
-        dir += *itr;
-    if( *dir.begin()!='/' ) dir = "/"+dir;
-    if( *dir.rbegin()!='/') dir = dir + "/";
-    while( dir.find("//")!=string::npos ){
-        dir.replace( dir.find("//"), 2, "/");
-    }
-    return dir;
-}
-
-
-//! Add parameter to the config parser.
-int ConfigParser::AddParameter( const string& s, string val){
-    string dir = ExtractDirectory(s);
-    string key = ExtractParameter(s);
-    Print( "Adding parameter "+dir+key+" : "+val+"\n", DEBUG);
-    pthread_mutex_lock( &mutex_map);
-        (parameters[dir])[key].push_back( val);
-    pthread_mutex_unlock( &mutex_map);
     return 0;
 }
 
 
+int ConfigParser::LoadString( const std::string& text, const std::string& name ){
+    try{
+        value_t v = ParseText( text, name );
+        keys_t stack;
+        std::string raw;
+        ResolveIncludes( v, "", stack, raw );
 
-int ConfigParser::RemoveParameter( const string& s){
-    string dir = ExtractDirectory(s);
-    string key = ExtractParameter(s);
-    
-    pthread_mutex_lock( &mutex_map);
-        parameters[dir].erase(key);
-    pthread_mutex_unlock( &mutex_map);
-    return 0;
-}
-
-
-
-int ConfigParser::RemoveParameter( const string& s, const string& rm){
-    string dir = ExtractDirectory(s);
-    string key = ExtractParameter(s);
-    if( parameters[dir][key].size()==1 ){
-        pthread_mutex_lock( &mutex_map);
-            parameters[dir].erase(key);
-        pthread_mutex_unlock( &mutex_map);
+        std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+        Merge( impl->root, v, "/" );
     }
-    else{
-        pthread_mutex_lock( &mutex_map);
-        vector<string>::iterator itr = (parameters[dir])[key].begin();
-        for( ; itr!= (parameters[dir])[key].end(); itr++ ){
-            if( *itr==rm )
-                parameters[dir][key].erase( itr );
-        }
-        pthread_mutex_unlock( &mutex_map);
+    catch( const std::exception& e ){
+        Log( "Error parsing "+name+":\n"+e.what(), ERR );
+        return -1;
     }
     return 0;
 }
-
 
 
 void ConfigParser::Clear(){
-    pthread_mutex_lock( &mutex_map);
-    parameters.clear();
-    log.close();
-    pthread_mutex_unlock( &mutex_map);
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    impl->root = value_t( table_t() );
+    impl->raw_text.clear();
 }
 
 
-
-vector< string > ConfigParser::GetStrArray( const string& name){
-    string dir = ExtractDirectory(name);
-    string key = ExtractParameter(name);
-
-    vector<string> vec_str;   // vector for holding string value before casting
-
-    pthread_mutex_lock( &mutex_map);
-        if( parameters.find( dir ) != parameters.end() ){
-            map< string, vector<string> >::iterator itr;
-            for( itr = parameters[dir].begin(); itr!=parameters[dir].end(); ++itr){
-                if(itr->first==key)
-                vec_str = itr->second;
-            }
-        }
-    pthread_mutex_unlock( &mutex_map);
-
-    return vec_str;
+std::string ConfigParser::GetConfigFileTxt() const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    return impl->raw_text;
 }
 
 
-
-string ConfigParser::GetString( const string& name ){
-    vector< string > ret = GetStrArray( name);
-    if(ret.size()==0)
+std::string ConfigParser::ToString() const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    if( impl->root.as_table().empty() )
         return "";
-    else{
-        size_t first = ret[0].find_first_not_of('"');
-        size_t last = ret[0].find_last_not_of('"');
-        return ret[0].substr( first, last-first+1 );
-    }
+    return toml::format( impl->root );
 }
 
 
-
-string ConfigParser::GetString( const string& name, string def ){
-    string ret = GetString( name );
-    if( ret!="" )
-        return ret;
-    else{
-        Print( "ConfigParser : cannot find "+name+", using default value "+def+"\n", ERR);
-        return def;
-    }
+void ConfigParser::Serialize( std::ostream& os ) const{
+    std::string text = ToString();
+    uint32_t len = static_cast<uint32_t>( text.size() );
+    os.write( reinterpret_cast<const char*>( &SERIAL_HEADER ), sizeof( SERIAL_HEADER ) );
+    os.write( reinterpret_cast<const char*>( &SERIAL_VERSION ), sizeof( SERIAL_VERSION ) );
+    os.write( reinterpret_cast<const char*>( &len ), sizeof( len ) );
+    os.write( text.data(), len );
+    os.write( reinterpret_cast<const char*>( &SERIAL_HEADER ), sizeof( SERIAL_HEADER ) );
 }
 
 
+bool ConfigParser::Deserialize( std::istream& is ){
+    uint32_t header = 0, version = 0, len = 0, trailer = 0;
 
-vector< int > ConfigParser::GetIntArray( const string& name){
-    vector<string> str = GetStrArray( name );
-    vector<int> int_array;
-    for( vector<string>::iterator itr = str.begin(); itr!=str.end(); ++itr){
-        int_array.push_back( std::stol( *itr, 0, 0) );
-    }
-    return int_array;
-}
-
-
-
-vector< float > ConfigParser::GetFloatArray( const string& name){
-    vector<string> str = GetStrArray( name );
-    vector<float> float_array;
-    for( vector<string>::iterator itr = str.begin(); itr!=str.end(); ++itr){
-        float_array.push_back( std::stof(*itr) );
-    }
-    return float_array;
-}
-
-
-vector< double > ConfigParser::GetDoubleArray( const string& name){
-    vector<string> str = GetStrArray( name );
-    vector<double> double_array;
-    for( vector<string>::iterator itr = str.begin(); itr!=str.end(); ++itr){
-        double_array.push_back( std::stod(*itr) );
-    }
-    return double_array;
-}
-
-
-
-vector< bool > ConfigParser::GetBoolArray( const string& name){
-    vector<string> str = GetStrArray( name );
-    vector<bool> bool_array;
-    for( vector<string>::iterator itr = str.begin(); itr!=str.end(); ++itr){
-        bool_array.push_back( str_to_bool(*itr) );
-    }
-    return bool_array;
-}
-
-
-
-int ConfigParser::GetInt( const string& name, bool* found){
-    string s = GetString( name);
-    if( s=="" ){
-        *found = false;
-        return 0;
-    }
-    else{
-        *found = true;
-    }
-    return std::stol( s, 0, 0 );
-}
-
-
-
-int ConfigParser::GetInt( const string& name, int def){
-    bool found = false;
-    int a = GetInt( name, &found);
-    if( found )
-        return a;
-    else{
-        //stringstream ss;    ss << def;
-        //Print( "ConfigParser : cannot find "+name+", using default value "+ss.str()+".\n", ERR);
-        return def;
-    }
-}
-
-
-
-float ConfigParser::GetFloat( const string& name, bool* found){
-    string s = GetString( name);
-    if( s=="" ){
-        *found = false;
-        return 0;
-    }
-    else
-        *found = true;
-    return stof( s );
-}
-
-
-
-float ConfigParser::GetFloat( const string& name, float def){
-    bool found = false;
-    float a = GetFloat( name, &found);
-    if( found )
-        return a;
-    else{
-        //stringstream ss;    ss << def;
-        //Print( "ConfigParser : cannot find "+name+", using default value "+ss.str()+".\n", ERR);
-        return def;
-    }
-}
-
-
-double ConfigParser::GetDouble( const string& name, bool* found){
-    string s = GetString( name);
-    if( s=="" ){
-        *found = false;
-        return 0;
-    }
-    else
-        *found = true;
-    return stod( s );
-}
-
-
-
-double ConfigParser::GetDouble( const string& name, double def){
-    bool found = false;
-    double a = GetDouble( name, &found);
-    if( found )
-        return a;
-    else{
-        //stringstream ss;    ss << def;
-        //Print( "ConfigParser : cannot find "+name+", using default value "+ss.str()+".\n", ERR);
-        return def;
-    }
-}
-
-
-
-bool ConfigParser::str_to_bool( string s ){
-    for( string::iterator itr = s.begin(); itr!=s.end(); ++itr)
-        *itr = tolower( *itr );
-    if( s=="true" )
-        return true;
-    else
-        return false;
-}
-
-
-
-bool ConfigParser::GetBool( const string& name, bool* found){
-    string s = GetString( name);
-    if( s=="" ){
-        *found = false;
+    is.read( reinterpret_cast<char*>( &header ), sizeof( header ) );
+    if( !is || header!=SERIAL_HEADER ){
+        Log( "Error: stream does not contain a serialized configuration (or has different endianness)", ERR );
         return false;
     }
-    *found = true;
-    for( string::iterator itr = s.begin(); itr!=s.end(); ++itr)
-        *itr = tolower( *itr );
-    if( s=="true" )
-        return true;
-    else if( s=="false")
+    is.read( reinterpret_cast<char*>( &version ), sizeof( version ) );
+    if( !is || version!=SERIAL_VERSION ){
+        Log( "Error: unsupported serialized configuration version "+std::to_string( version ), ERR );
         return false;
-    else
-        Print( "Warning: parameter "+name+" has invalid bool type "+s+"\n", ERR);
-    return false;
-}
-
-
-
-bool ConfigParser::GetBool( const string& name, bool def){
-    bool found = false;
-    bool a = GetBool( name, &found);
-    if( found )
-        return a;
-    else{
-        //string ss = def ? "true" : "false";
-        //Print( "ConfigParser : cannot find "+name+", using default value "+ss+".\n", ERR);
-        return def;
     }
-}
-
-
-
-bool ConfigParser::Find( const string& name) {
-    bool ret = false;
-    string dir = ExtractDirectory(name);    // extracted directory as /dir/
-    string key = ExtractParameter(name);    // parameter name
-
-    pthread_mutex_lock( &mutex_map);
-    if(parameters.find(dir)==parameters.end())
-        ret = false;   // didn't find the directory.
-    else if( key=="" )
-        ret = true;    // did not specify key, so searching for directory.
-    else{
-        map<string, vector<string> >::iterator itr;
-        for( itr = parameters[dir].begin(); itr!=parameters[dir].end(); ++itr){
-            if(itr->first==key)
-               ret = true;
-        }
-    }   
-    pthread_mutex_unlock( &mutex_map);
-    return ret;
-}
-
-
-
-void ConfigParser::Print( ostream& os, string prefix){
-    map< string, map< string, vector<string> > >::iterator itr;
-    for( itr=parameters.begin(); itr!=parameters.end(); ++itr){
-        os << prefix << itr->first << endl;
-
-        map<string, vector<string> >::iterator itr2;
-        for( itr2=(itr->second).begin(); itr2!=(itr->second).end(); ++itr2){
-            os << prefix << "  |- " << itr2->first << "    ";
-            vector<string>::iterator itr3;
-            for( itr3=itr2->second.begin(); itr3!= itr2->second.end(); ++itr3){
-                os << *itr3 << ", ";
-            }
-            os << endl;
-        }
-    }
-    os << endl;
-    return;
-}
-
-
-
-void ConfigParser::Print(){
-
-    map< string, map< string, vector<string> > >::iterator itr;
-    for( itr=parameters.begin(); itr!=parameters.end(); ++itr){
-        Print( "  "+itr->first+"\n", INFO);
-
-        map<string, vector<string> >::iterator itr2;
-        for( itr2=(itr->second).begin(); itr2!=(itr->second).end(); ++itr2){
-            string params = "    |-" + itr2->first + " : ";
-            vector<string>::iterator itr3;
-            for( itr3=itr2->second.begin(); itr3!= itr2->second.end(); ++itr3){
-                params += *itr3 + ", ";
-            }
-            Print( params+"\n", INFO);
-        }
-    }
-    Print( "\n", INFO);
-    return;
-}
-
-
-
-string ConfigParser::ExtractDirectory( const string& s) const{
-    size_t pos = s.rfind("/");
-    if(pos==string::npos)
-        return "/";
-            // if didn't find "/", then it is by default parameter under root.
-    else
-        return s.substr(0,pos+1);
-}
-
-
-
-string ConfigParser::ExtractParameter(const string& s) const{
-    size_t pos = s.rfind("/");
-    if(pos==string::npos)
-        return s;
-            // didn't find /, everything is parameter name
-    else if(pos==string::npos-1)
-        return "";
-            // no parameter is specified, it is only directory name.
-    else
-        return s.substr(pos+1,string::npos);
-}
-
-
-
-//! Search the existing config parser, and return a submap that contains parameters matching the search conditions.
-//! It supports only searching for a pattern from beginning.
-map<string, vector<string> > ConfigParser::GetListOfParameters(const string& s){
-
-    map<string, vector<string> > ret;
-        // final map to be returned.
-
-    map< string, map< string, vector<string> > >::iterator itr;
-        // iterator to go through the current config parser.
-
-    pthread_mutex_lock( &mutex_map);
-
-    for( itr=parameters.begin(); itr!=parameters.end(); ++itr){
-        // iterate through the first level, i.e. /module/ etc.
-
-        map< string, vector<string> >::iterator itr2;
-        for( itr2=(itr->second).begin(); itr2!=(itr->second).end(); ++itr2){
-            // iterate through the second leve, i.e. /module/A, /module/B, ...
-
-            string dir_par = itr->first + itr2->first;
-
-            if( dir_par.compare( 0, s.size(), s)==0 ){
-
-                size_t pos = dir_par.find("/", s.size());
-
-                // if no more '/' is found after the matching part, directory is fully specified
-                // will retrieve the corresponding parameters
-                // otherwise, will return a list of matching directories with minimum depth.
-                if( pos==string::npos){
-                    ret[dir_par] = itr2->second;
-
-                    //vector<string>::iterator vitr;
-                    //for( vitr=itr2->second.begin(); vitr!=itr2->second.end(); ++vitr)
-                    //    ret.AddParameter( dir_par, *vitr);
-                }
-                else{
-                    //ret.AddParameter( dir_par.substr( 0, pos)+"/", "dir");
-                    ret[dir_par.substr( 0, pos)+"/"].push_back("dir");
-                }
-            }
-        }
+    is.read( reinterpret_cast<char*>( &len ), sizeof( len ) );
+    std::string text( len, '\0' );
+    if( len>0 )
+        is.read( &text[0], len );
+    is.read( reinterpret_cast<char*>( &trailer ), sizeof( trailer ) );
+    if( !is || trailer!=SERIAL_HEADER ){
+        Log( "Error: serialized configuration is truncated", ERR );
+        return false;
     }
 
-    pthread_mutex_unlock( &mutex_map);
+    ConfigParser tmp;
+    if( tmp.LoadString( text, "serialized configuration" )<0 )
+        return false;
 
-    return ret;
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    impl->root = tmp.impl->root;
+    impl->raw_text = text;
+    return true;
 }
 
 
 
-map< string, map< string, vector<string> > >::iterator ConfigParser::begin(){
+//======= Operation on individual parameters ==============================
 
-    map< string, map< string, vector<string> > >::iterator itr;
-
-    pthread_mutex_lock( &mutex_map);
-        itr = parameters.begin();
-    pthread_mutex_unlock( &mutex_map);
-
-    return itr;
-}
-
-
-
-map< string, map< string, vector<string> > >::iterator ConfigParser::end(){
-
-    map< string, map< string, vector<string> > >::iterator itr;
-
-    pthread_mutex_lock( &mutex_map);
-        itr = parameters.end();
-    pthread_mutex_unlock( &mutex_map);
-
-    return itr;
-}
-
-
-
-map< string, map< string, vector<string> > >::const_iterator ConfigParser::cbegin(){
-
-    map< string, map< string, vector<string> > >::const_iterator itr;
-
-    pthread_mutex_lock( &mutex_map);
-        itr = parameters.cbegin();
-    pthread_mutex_unlock( &mutex_map);
-
-    return itr;
-}
-
-
-
-map< string, map< string, vector<string> > >::const_iterator ConfigParser::cend(){
-
-    map< string, map< string, vector<string> > >::const_iterator itr;
-
-    pthread_mutex_lock( &mutex_map);
-        itr = parameters.cend();
-    pthread_mutex_unlock( &mutex_map);
-
-    return itr;
-}
-
-
-
-map< string, map< string, vector<string> > >::reverse_iterator ConfigParser::rbegin(){
-
-    map< string, map< string, vector<string> > >::reverse_iterator itr;
-
-    pthread_mutex_lock( &mutex_map);
-        itr = parameters.rbegin();
-    pthread_mutex_unlock( &mutex_map);
-
-    return itr;
-}
-
-
-
-map< string, map< string, vector<string> > >::reverse_iterator ConfigParser::rend(){
-
-    map< string, map< string, vector<string> > >::reverse_iterator itr;
-
-    pthread_mutex_lock( &mutex_map);
-        itr = parameters.rend();
-    pthread_mutex_unlock( &mutex_map);
-
-    return itr;
-}
-
-
-
-map< string, map< string, vector<string> > >::const_reverse_iterator ConfigParser::crbegin(){
-
-    map< string, map< string, vector<string> > >::const_reverse_iterator itr;
-
-    pthread_mutex_lock( &mutex_map);
-        itr = parameters.crbegin();
-    pthread_mutex_unlock( &mutex_map);
-
-    return itr;
-}
-
-
-
-map< string, map< string, vector<string> > >::const_reverse_iterator ConfigParser::crend(){
-
-    map< string, map< string, vector<string> > >::const_reverse_iterator itr;
-
-    pthread_mutex_lock( &mutex_map);
-        itr = parameters.crend();
-    pthread_mutex_unlock( &mutex_map);
-
-    return itr;
-}
-
-
-
-void ConfigParser::RmComment(  ifstream& input, char marker ){
-	input>>std::ws;
-        // Eat up preceeding white spaces.
-	while( input.peek()==marker ){
-		RmLine(input);
-            // If next character is marker, then remove entire line.
-	}
-}
-
-
-
-int ConfigParser::size(){
-    return parameters.size();
-}
-
-
-
-bool ConfigParser::empty(){
-    return parameters.empty();
-}
-
-
-
-void ConfigParser::RmLine( ifstream& input ){
-	while(input.get()!='\n');
-	input>>std::ws;
-}
-
-
-
-void ConfigParser::AddLog( char* s ){
-    if( log )
-        log.close();
-    Print( "Creating log file "+string(s)+"\n", INFO );
-    log.open( s, ios::out );
-}
-
-
-
-void* GetInput( void* a){
-    queue<string>* fifo = reinterpret_cast< queue<string>* >(a);
-    string tmp;
-    while( cin>>tmp ){
-        if( cin.good() )
-            fifo->push( tmp );
-        else{
-            cin.ignore( 1024, '\n');
-            cin.clear();
-        }
+int ConfigParser::AddParameter( const std::string& name, const std::string& value ){
+    try{
+        std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+        impl->Add( SplitPath( name ), value_t( value ) );
+    }
+    catch( const std::exception& e ){
+        Log( "Error: cannot add "+name+": "+e.what(), ERR );
+        return -1;
     }
     return 0;
 }
 
 
-
-string getstr(){
-    static bool init = false;
-    static queue<string> fifo;
-    //static pthread_mutex_t mux = PTHREAD_MUTEX_INITIALIZER;
-    if( init==false ){
-        pthread_t thread_root;
-        pthread_create( &thread_root, 0, GetInput, &fifo);
-        init = true;
-    }   
-    if( fifo.empty() )
-        return ""; 
-    else{
-        string return_val = fifo.front();
-        fifo.pop();
-        return return_val;
-    }   
+int ConfigParser::RemoveParameter( const std::string& name ){
+    keys_t keys = SplitPath( name );
+    if( keys.empty() )
+        return -1;
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    value_t* parent = const_cast<value_t*>( Lookup( impl->root, keys_t( keys.begin(), keys.end()-1 ) ) );
+    if( parent==nullptr || !parent->is_table() )
+        return -1;
+    return parent->as_table().erase( keys.back() )>0 ? 0 : -1;
 }
 
 
+int ConfigParser::RemoveParameter( const std::string& name, const std::string& value ){
+    keys_t keys = SplitPath( name );
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    value_t* v = const_cast<value_t*>( Lookup( impl->root, keys ) );
+    if( v==nullptr || v->is_table() )
+        return -1;
 
-void ConfigParser::print_timestamp( ostream& os, const time_t* ct ){
-    tm* tm_info = localtime( ct );
-    os << std::setfill('0') << std::setw(2) << tm_info->tm_hour <<":" 
-        << std::setfill('0') << std::setw(2) << tm_info->tm_min << ":"
-        << std::setfill('0') << std::setw(2) << tm_info->tm_sec << "  "
-        << std::setfill(' ') << std::setw(0);
+    auto matches = [&value]( const value_t& e ){
+        std::string s;
+        return ToStr( e, s ) && s==value;
+    };
+
+    if( v->is_array() ){
+        array_t& a = v->as_array();
+        a.erase( std::remove_if( a.begin(), a.end(), matches ), a.end() );
+        if( !a.empty() )
+            return 0;
+    }
+    else if( !matches( *v ) )
+        return 0;
+    return RemoveParameter( name );
 }
 
+
+bool ConfigParser::Find( const std::string& name ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    return Lookup( impl->root, SplitPath( name ) )!=nullptr;
+}
+
+
+std::vector<std::string> ConfigParser::GetStrArray( const std::string& name ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    return ConvertArray<std::string, std::string>( Lookup( impl->root, SplitPath( name ) ), name, "string", ToStr );
+}
+
+
+std::vector<int> ConfigParser::GetIntArray( const std::string& name ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    return ConvertArray<int, long long>( Lookup( impl->root, SplitPath( name ) ), name, "integer", ToInt );
+}
+
+
+std::vector<float> ConfigParser::GetFloatArray( const std::string& name ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    return ConvertArray<float, double>( Lookup( impl->root, SplitPath( name ) ), name, "number", ToDouble );
+}
+
+
+std::vector<double> ConfigParser::GetDoubleArray( const std::string& name ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    return ConvertArray<double, double>( Lookup( impl->root, SplitPath( name ) ), name, "number", ToDouble );
+}
+
+
+std::vector<bool> ConfigParser::GetBoolArray( const std::string& name ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    return ConvertArray<bool, bool>( Lookup( impl->root, SplitPath( name ) ), name, "boolean", ToBool );
+}
+
+
+std::string ConfigParser::GetString( const std::string& name ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    std::string s;
+    const value_t* v = Scalar( Lookup( impl->root, SplitPath( name ) ) );
+    if( v!=nullptr )
+        ToStr( *v, s );
+    return s;
+}
+
+
+std::string ConfigParser::GetString( const std::string& name, const std::string& def ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    std::string s;
+    const value_t* v = Scalar( Lookup( impl->root, SplitPath( name ) ) );
+    if( v!=nullptr && ToStr( *v, s ) )
+        return s;
+    Log( "cannot find "+name+", using default value '"+def+"'", DETAIL );
+    return def;
+}
+
+
+int ConfigParser::GetInt( const std::string& name, bool* found ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    *found = false;
+    const value_t* v = Scalar( Lookup( impl->root, SplitPath( name ) ) );
+    if( v==nullptr )
+        return 0;
+    long long r = 0;
+    if( !ToInt( *v, r ) ){
+        Log( "Error: "+name+" = "+Describe( *v )+" is not a valid integer", ERR );
+        return 0;
+    }
+    if( r<std::numeric_limits<int>::min() || r>std::numeric_limits<int>::max() ){
+        Log( "Error: "+name+" = "+std::to_string( r )+" is out of range for int", ERR );
+        return 0;
+    }
+    *found = true;
+    return static_cast<int>( r );
+}
+
+
+int ConfigParser::GetInt( const std::string& name, int def ) const{
+    bool found = false;
+    int a = GetInt( name, &found );
+    return found ? a : def;
+}
+
+
+double ConfigParser::GetDouble( const std::string& name, bool* found ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    *found = false;
+    const value_t* v = Scalar( Lookup( impl->root, SplitPath( name ) ) );
+    if( v==nullptr )
+        return 0;
+    double r = 0;
+    if( !ToDouble( *v, r ) ){
+        Log( "Error: "+name+" = "+Describe( *v )+" is not a valid number", ERR );
+        return 0;
+    }
+    *found = true;
+    return r;
+}
+
+
+double ConfigParser::GetDouble( const std::string& name, double def ) const{
+    bool found = false;
+    double a = GetDouble( name, &found );
+    return found ? a : def;
+}
+
+
+float ConfigParser::GetFloat( const std::string& name, bool* found ) const{
+    return static_cast<float>( GetDouble( name, found ) );
+}
+
+
+float ConfigParser::GetFloat( const std::string& name, float def ) const{
+    bool found = false;
+    float a = GetFloat( name, &found );
+    return found ? a : def;
+}
+
+
+bool ConfigParser::GetBool( const std::string& name, bool* found ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    *found = false;
+    const value_t* v = Scalar( Lookup( impl->root, SplitPath( name ) ) );
+    if( v==nullptr )
+        return false;
+    bool r = false;
+    if( !ToBool( *v, r ) ){
+        Log( "Error: "+name+" = "+Describe( *v )+" is not a valid boolean", ERR );
+        return false;
+    }
+    *found = true;
+    return r;
+}
+
+
+bool ConfigParser::GetBool( const std::string& name, bool def ) const{
+    bool found = false;
+    bool a = GetBool( name, &found );
+    return found ? a : def;
+}
+
+
+std::map< std::string, std::vector<std::string> > ConfigParser::GetListOfParameters( const std::string& prefix ) const{
+
+    std::map< std::string, std::vector<std::string> > ret;
+
+    // Split "/module/da" into directory "/module/" and partial name "da".
+    size_t pos = prefix.rfind( '/' );
+    std::string dir = ( pos==std::string::npos ) ? "/" : prefix.substr( 0, pos+1 );
+    std::string part = ( pos==std::string::npos ) ? prefix : prefix.substr( pos+1 );
+
+    keys_t keys = SplitPath( dir );
+    std::string dir_str = JoinDir( keys );
+
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    const value_t* d = Lookup( impl->root, keys );
+    if( d==nullptr || !d->is_table() )
+        return ret;
+
+    for( const auto& kv : d->as_table() ){
+        if( kv.first.compare( 0, part.size(), part )!=0 )
+            continue;
+        if( kv.second.is_table() )
+            ret[ dir_str+kv.first+"/" ].push_back( "dir" );
+        else
+            ret[ dir_str+kv.first ] = ConvertArray<std::string, std::string>( &kv.second, dir_str+kv.first, "string", ToStr );
+    }
+    return ret;
+}
+
+
+int ConfigParser::size() const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    return static_cast<int>( impl->root.as_table().size() );
+}
+
+
+bool ConfigParser::empty() const{
+    return size()==0;
+}
+
+
+void ConfigParser::Print( std::ostream& os, const std::string& prefix ) const{
+    std::istringstream ss( ToString() );
+    std::string line;
+    while( std::getline( ss, line ) )
+        os << prefix << line << '\n';
+    os << std::endl;
+}
+
+
+void ConfigParser::Print() const{
+    std::ostringstream ss;
+    Print( ss, "  " );
+    plrsLogger::Instance().Print( "Configuration:\n"+ss.str(), INFO );
+}

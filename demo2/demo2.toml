@@ -1,0 +1,37 @@
+# Polaris configuration file (TOML format, see https://toml.io).
+
+# In this demo, three modules are enabled.
+# Once random number is read from file, data is passed to recorder which writes it to file.
+# Then it is passed to graphics module for visualization.
+# Subsequently, data is looped back to daq module.
+
+[module.daq]
+lib = "../demo1/lib/librandom.so"   # reusing library of demo1
+fcn = "RandomWalkDAQ"
+enable = true
+next = "recorder"
+sample_interval = 1000
+buff_depth = 1000
+
+[module.recorder]
+lib = "../demo1/lib/librandom.so"   # reusing library of demo1
+fcn = "RandomWalkRecorder"
+enable = true
+next = "graphics"   # after recorder finishes processing data, it gives resources to graphics module.
+
+[module.graphics]
+lib = "./lib/librandom.so"
+fcn = "RootGraphics"
+enable = true
+next = "daq"
+max_size = 1000
+
+[module.interface]
+fcn = "plrsModuleInterface"
+enable = false
+domain = "inet"
+port = 6400
+#hostname = "phy-sabredaq.princeton.edu"
+hostname = "localhost"
+#path = "/tmp/12345"
+next_module = "graphics"

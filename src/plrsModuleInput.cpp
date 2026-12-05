@@ -1,4 +1,5 @@
 #include "plrsModuleInput.h"
+#include "plrsUserInput.h"
 
 
 #include <unistd.h>

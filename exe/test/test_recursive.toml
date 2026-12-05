@@ -1,0 +1,2 @@
+# Includes itself: loading must fail instead of recursing forever.
+include = "test_recursive.toml"

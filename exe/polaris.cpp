@@ -1,9 +1,11 @@
 #include <iostream>
 #include <iomanip>
 #include <cstring>
+#include <map>
 #include <dlfcn.h>
 
 #include "ConfigParser.h"
+#include "plrsLogger.h"
 #include "plrsController.h"
 
 #include "plrsBaseData.h"
@@ -16,16 +18,23 @@ void PrintLogo();
 
 int main( int argc, char* argv[] ){
 
+    plrsLogger::Instance().ConfigureFromArgs( argc, argv );
+
     ConfigParser map;
-    map.LoadCmdl( argc, argv);
+    // short options documented in PrintUsage()
+    const std::map<string, string> aliases = {
+        {"t", "time"}, {"h", "help"}, {"v", "verbose"}, {"q", "quiet"}, {"g", "debug"}
+    };
+    int cfg_status = map.LoadCmdl( argc, argv, aliases );
 
     if( map.GetString("/cmdl/version")!="" ){
         cout << plrsController::GetVersion() << endl;
         return 0;
     }
 
-    if( map.GetString("/cmdl/cfg")=="" ){
-        
+    bool help = map.Find("/cmdl/help");
+    if( help || map.GetString("/cmdl/cfg")=="" ){
+
         string libname = map.GetString("/cmdl/help");
         
         if( libname=="" || libname=="true" )
@@ -33,10 +42,15 @@ int main( int argc, char* argv[] ){
         else
             PrintUsage( argc, argv, libname);
 
+        return help ? 0 : -1;
+    }
+
+    if( cfg_status<0 ){
+        cerr << "Error: failed to load configuration file " << map.GetString("/cmdl/cfg") << endl;
         return -1;
     }
 
-    if( map.GetString("/cmdl/detail")!="" || map.GetString("/cmdl/debug")!="" ){
+    if( map.Find("/cmdl/verbose") || map.Find("/cmdl/detail") || map.Find("/cmdl/debug") ){
         map.Print();
     }
 
@@ -49,7 +63,7 @@ int main( int argc, char* argv[] ){
 
 void PrintUsage( int argc, char* argv[], string libname ){
 
-    cout << "usage: " << "polaris --cfg foo.cfg [--option [parameter1...]]\n";
+    cout << "usage: " << "polaris --cfg foo.toml [--option [parameter1...]]\n";
     
     cout << "\nRuns polaris DAQ program by loading the modules specified in the configuration file\n";
     
@@ -64,7 +78,7 @@ void PrintUsage( int argc, char* argv[], string libname ){
     //cout << "\t\tThese custom commandline arguments are defined by each module/library to be used.\n"; 
     //cout << "\t\tIf defined, these parameters can be retrieved and printed to screen by specifying the library name after --help.\n\n";
 
-    cout << "    --cfg [foo.cfg]\tspecifies configuration file\n";
+    cout << "    --cfg [foo.toml]\tspecifies TOML configuration file\n";
     cout << "    --version\t\tdisplays current polaris version\n";
     cout << "    -t, --time [second]\tspecifies maximum run time in seconds\n";
     cout << "    --disable-input,--no-input\n    \t\t\tno user interaction, need to press ctrl+D at the end of program\n";

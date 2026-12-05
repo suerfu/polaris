@@ -6,6 +6,7 @@
 #include <sched.h>
 
 #include "circular_buffer.h"
+#include "plrsLogger.h"
 
 
 //! States in the polaris state machine. For both state and status.
@@ -292,7 +293,7 @@ protected:
 
 template <class T>
 void plrsStateMachine::Print( T t, VERBOSITY v ){
-    cparser->Print( "    "+this->GetModuleName()+" : "+t, v);
+    plrsLogger::Instance().Print( "    "+this->GetModuleName()+" : "+t, v);
 }
 
 #endif

@@ -1,0 +1,31 @@
+# Polaris configuration file (TOML format, see https://toml.io).
+#
+# 1) comments start with # and may follow a value on the same line.
+# 2) modules are tables under [module.<name>]; parameters are written as key = value.
+# 3) strings are quoted; numbers and true/false are not; arrays are written as [a, b, c].
+# 4) another file can be merged into a table with: include = "other.toml"
+
+# In this demo, two modules are enabled.
+# A module is enabled by where to find it (which library, parameter lib) and its name (parameter fcn),
+# and then giving parameter "enable" a true value.
+
+[module]
+foo = "bar"     # accessed inside the program as /module/foo with GetXXX("/module/foo", default_value)
+
+[module.daq]
+lib = "./lib/librandom.so"  # library that contains the module
+fcn = "RandomWalkDAQ"       # name of the module to be loaded
+enable = true               # set to true to enable
+next = "recorder"           # module to which daq will pass pointer to acquired data
+
+sample_interval = 100000    # interval in microseconds between samples.
+buff_depth = 20             # number of buffers to allocate at the beginning.
+                            # this is the max number of pointers to data to be passed around.
+
+comment = "RandomWalkDAQ will read random integers from /dev/rand device file"
+
+[module.recorder]
+lib = "./lib/librandom.so"
+fcn = "RandomWalkRecorder"
+enable = true
+next = "daq"    # after recorder finishes processing data, it gives resources back to daq module.

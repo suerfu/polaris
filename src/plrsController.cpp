@@ -296,7 +296,7 @@ void plrsController::LoadModules(){
 
             string libname = cparser->GetString( itr->first+"lib");
             if( libname=="" ){
-                Print( "Warning: "+cparser->GetString( itr->first)+" no library name is specified. Using libpolaris as default", DETAIL);
+                Print( "Warning: "+itr->first+" has no library name specified. Using libpolaris as default\n", DETAIL);
                 libname = "libpolaris.so";
             }
 

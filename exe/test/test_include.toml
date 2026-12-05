@@ -1,0 +1,6 @@
+# Included by test.toml into [dir3].
+param12 = 99        # overridden by test.toml
+from_include = "yes"
+
+[sub]
+value = 1.5

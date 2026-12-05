@@ -8,6 +8,7 @@
 #include <chrono>
 
 #include "ConfigParser.h"
+#include "plrsLogger.h"
 #include "plrsStateMachine.h"
 
 
@@ -167,7 +168,7 @@ private:
 
 template <class T>
 void plrsController::Print( T t, VERBOSITY v){
-    cparser->Print( t, v);
+    plrsLogger::Instance().Print( t, v);
 }
 
 #endif
