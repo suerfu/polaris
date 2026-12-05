@@ -1,6 +1,7 @@
 #ifndef CONFIGPARSER_H
 #define CONFIGPARSER_H 1
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <ostream>
@@ -75,6 +76,7 @@ public:
 
     bool Deserialize( std::istream& is );
         //!< Replaces the parameters with the contents written by Serialize. Returns false on error.
+        //!< Also reads the binary format of polaris versions before the TOML parser (e.g. in old raw data files).
 
 
     //======= Operation on individual parameters ==============================
@@ -110,6 +112,7 @@ public:
 
     int GetInt( const std::string& name, bool* found ) const;
         //!< *found is set false if the parameter is missing or cannot be converted.
+        //!< Values up to 0xFFFFFFFF are accepted and returned with the same 32-bit pattern (e.g. VME addresses).
 
     int GetInt( const std::string& name, int def ) const;
 
@@ -131,6 +134,11 @@ public:
         //!< Sub-directories are returned as "/dir/sub/" with value {"dir"}; parameters as "/dir/param" with their values.
         //!< Example: GetListOfParameters("/module/") returns "/module/daq/", "/module/recorder/", ...
 
+    std::map< std::string, std::map< std::string, std::vector<std::string> > > GetAllParameters() const;
+        //!< Returns every parameter as directory -> (name -> values as strings), e.g.
+        //!< result["/setup/hv/"]["voltage"] == {"-800"}. Only directories that directly contain
+        //!< parameters are listed. This is the layout of the parameter map of polaris < 1.1.3.
+
     int size() const;
         //!< Number of top-level entries.
 
@@ -146,6 +154,8 @@ private:
 
     struct Impl;
     std::unique_ptr<Impl> impl;
+
+    bool DeserializeLegacy( std::istream& is, uint32_t total_bytes );
 };
 
 #endif

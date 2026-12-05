@@ -177,6 +177,19 @@ bool ToInt( const value_t& v, long long& out ){
 }
 
 
+//! Integer that fits in 32 bits. Values from 0x80000000 to 0xFFFFFFFF (register addresses, masks)
+//! are returned with the same bit pattern as a negative int, as the old parser did.
+bool ToInt32( const value_t& v, long long& out ){
+    long long r = 0;
+    if( !ToInt( v, r ) )
+        return false;
+    if( r<std::numeric_limits<int32_t>::min() || r>static_cast<long long>( std::numeric_limits<uint32_t>::max() ) )
+        return false;
+    out = static_cast<int32_t>( static_cast<uint32_t>( r ) );
+    return true;
+}
+
+
 bool ToDouble( const value_t& v, double& out ){
     switch( v.type() ){
         case toml::value_t::floating : out = v.as_floating(); return true;
@@ -610,19 +623,106 @@ void ConfigParser::Serialize( std::ostream& os ) const{
 }
 
 
+//! Reads the binary format written by polaris before the TOML parser, so that configurations
+//! embedded in old raw data files can still be read. Layout:
+//!   header, uint32 total bytes (including both headers), uint32 version (0),
+//!   per directory: string name, uint32 nb of parameters,
+//!     per parameter: string name, uint32 nb of values, values as strings,
+//!   header.
+//! Every string is a uint32 length followed by its characters.
+//! Values are imported as strings (or arrays of strings), exactly as the old parser stored them;
+//! the getters convert them as needed.
+bool ConfigParser::DeserializeLegacy( std::istream& is, uint32_t total_bytes ){
+
+    uint32_t bytes_read = 3*sizeof( uint32_t );    // header, size, version already read
+    bool ok = true;
+
+    auto read_u32 = [&]( uint32_t& v ){
+        is.read( reinterpret_cast<char*>( &v ), sizeof( v ) );
+        bytes_read += sizeof( v );
+        ok = ok && static_cast<bool>( is );
+    };
+    auto read_str = [&]( std::string& out ){
+        uint32_t len = 0;
+        read_u32( len );
+        if( !ok || len>total_bytes ){ ok = false; return; }
+        out.assign( len, '\0' );
+        if( len>0 ) is.read( &out[0], len );
+        bytes_read += len;
+        ok = ok && static_cast<bool>( is );
+    };
+    auto strip_quotes = []( std::string v ){
+        if( v.size()>=2 && v.front()=='"' && v.back()=='"' )
+            v = v.substr( 1, v.size()-2 );
+        return v;
+    };
+
+    Impl tmp;
+    try{
+        while( ok && bytes_read+sizeof( uint32_t )<total_bytes ){
+            std::string dir;
+            uint32_t nparam = 0;
+            read_str( dir );
+            read_u32( nparam );
+            for( uint32_t i=0; ok && i<nparam; i++ ){
+                std::string param;
+                uint32_t nval = 0;
+                read_str( param );
+                read_u32( nval );
+                keys_t keys = SplitPath( dir+"/"+param );
+                for( uint32_t j=0; ok && j<nval; j++ ){
+                    std::string val;
+                    read_str( val );
+                    if( ok && !keys.empty() )
+                        tmp.Add( keys, value_t( strip_quotes( val ) ) );
+                }
+            }
+        }
+    }
+    catch( const std::exception& e ){
+        Log( std::string( "Error: invalid legacy serialized configuration: " )+e.what(), ERR );
+        return false;
+    }
+
+    uint32_t trailer = 0;
+    read_u32( trailer );
+    if( !ok || trailer!=SERIAL_HEADER ){
+        Log( "Error: legacy serialized configuration is truncated or corrupt", ERR );
+        return false;
+    }
+
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    impl->root = tmp.root;
+    impl->raw_text.clear();
+    return true;
+}
+
+
 bool ConfigParser::Deserialize( std::istream& is ){
-    uint32_t header = 0, version = 0, len = 0, trailer = 0;
+    uint32_t header = 0, second = 0, len = 0, trailer = 0;
 
     is.read( reinterpret_cast<char*>( &header ), sizeof( header ) );
     if( !is || header!=SERIAL_HEADER ){
         Log( "Error: stream does not contain a serialized configuration (or has different endianness)", ERR );
         return false;
     }
-    is.read( reinterpret_cast<char*>( &version ), sizeof( version ) );
-    if( !is || version!=SERIAL_VERSION ){
-        Log( "Error: unsupported serialized configuration version "+std::to_string( version ), ERR );
+
+    // Current format: header, version (1), length, text, header.
+    // Legacy format:  header, total bytes, version (0), ...  (total bytes is always > 1)
+    is.read( reinterpret_cast<char*>( &second ), sizeof( second ) );
+    if( !is ){
+        Log( "Error: serialized configuration is truncated", ERR );
         return false;
     }
+    if( second!=SERIAL_VERSION ){
+        uint32_t version = 0;
+        is.read( reinterpret_cast<char*>( &version ), sizeof( version ) );
+        if( is && version==0 )
+            return DeserializeLegacy( is, second );
+        Log( "Error: unsupported serialized configuration version", ERR );
+        return false;
+    }
+
     is.read( reinterpret_cast<char*>( &len ), sizeof( len ) );
     std::string text( len, '\0' );
     if( len>0 )
@@ -710,7 +810,7 @@ std::vector<std::string> ConfigParser::GetStrArray( const std::string& name ) co
 
 std::vector<int> ConfigParser::GetIntArray( const std::string& name ) const{
     std::lock_guard<std::recursive_mutex> lock( impl->mtx );
-    return ConvertArray<int, long long>( Lookup( impl->root, SplitPath( name ) ), name, "integer", ToInt );
+    return ConvertArray<int, long long>( Lookup( impl->root, SplitPath( name ) ), name, "32-bit integer", ToInt32 );
 }
 
 
@@ -764,8 +864,8 @@ int ConfigParser::GetInt( const std::string& name, bool* found ) const{
         Log( "Error: "+name+" = "+Describe( *v )+" is not a valid integer", ERR );
         return 0;
     }
-    if( r<std::numeric_limits<int>::min() || r>std::numeric_limits<int>::max() ){
-        Log( "Error: "+name+" = "+std::to_string( r )+" is out of range for int", ERR );
+    if( !ToInt32( *v, r ) ){
+        Log( "Error: "+name+" = "+std::to_string( r )+" does not fit in 32 bits", ERR );
         return 0;
     }
     *found = true;
@@ -863,6 +963,33 @@ std::map< std::string, std::vector<std::string> > ConfigParser::GetListOfParamet
         else
             ret[ dir_str+kv.first ] = ConvertArray<std::string, std::string>( &kv.second, dir_str+kv.first, "string", ToStr );
     }
+    return ret;
+}
+
+
+namespace {
+
+void Flatten( const value_t& tbl, const keys_t& path,
+              std::map< std::string, std::map< std::string, std::vector<std::string> > >& out ){
+    std::string dir = JoinDir( path );
+    for( const auto& kv : tbl.as_table() ){
+        if( kv.second.is_table() ){
+            keys_t sub = path;
+            sub.push_back( kv.first );
+            Flatten( kv.second, sub, out );
+        }
+        else
+            out[ dir ][ kv.first ] = ConvertArray<std::string, std::string>( &kv.second, dir+kv.first, "string", ToStr );
+    }
+}
+
+}
+
+
+std::map< std::string, std::map< std::string, std::vector<std::string> > > ConfigParser::GetAllParameters() const{
+    std::map< std::string, std::map< std::string, std::vector<std::string> > > ret;
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    Flatten( impl->root, keys_t(), ret );
     return ret;
 }
 

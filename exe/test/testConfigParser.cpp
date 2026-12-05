@@ -6,6 +6,8 @@
 #include "plrsLogger.h"
 
 #include <cmath>
+#include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -77,6 +79,15 @@ int main( int argc, char* argv[] ){
     CHECK( dir1.count( "/dir1/param2" ) && dir1["/dir1/param2"].size()==5 );
     CHECK( !dir1.count( "/dir1/dir2/" ) );
 
+    //------- flattened view -------
+    {
+        std::map< string, std::map< string, vector<string> > > all = conf.GetAllParameters();
+        CHECK( all["/"]["param1"]==vector<string>({"1", "2", "3"}) );
+        CHECK( all["/dir1/dir2/"]["param0"]==vector<string>({"4"}) );
+        CHECK( all["/dir1/"].count( "param_bool" ) && !all["/dir1/"].count( "dir2" ) );
+        CHECK( !all.count( "/dir1/dir2/dir3" ) && all.count( "/dir1/dir2/dir3/" ) );
+    }
+
     //------- include -------
     CHECK( conf.GetInt( "/dir3/param12", -1 )==0 );           // including file takes precedence
     CHECK( conf.GetString( "/dir3/from_include" )=="yes" );
@@ -119,6 +130,32 @@ int main( int argc, char* argv[] ){
 
     std::stringstream garbage( "not a config" );
     CHECK( !back.Deserialize( garbage ) );
+
+    //------- legacy (pre-TOML) serialized configuration, as found in old raw data files -------
+    {
+        std::ifstream legacy( src+"exe/test/legacy_config.bin", std::ios::binary );
+        ConfigParser old;
+        CHECK( legacy.good() && old.Deserialize( legacy ) );
+        CHECK( old.GetString( "/module/daq/fcn" )=="SaberDAQ" );
+        CHECK( old.GetBool( "/module/daq/enable", false ) );
+        CHECK( old.GetInt( "/module/daq/board0/channel0/threshold", -1 )==4000 );
+        CHECK( old.GetString( "/module/daq/board0/channel0/label" )=="NaI anode" );   // quotes removed
+        CHECK( old.GetDouble( "/module/daq/board0/pre_trigger_window_us", 0. )==1.5 );
+        CHECK( static_cast<uint32_t>( old.GetInt( "/module/daq/board0/address", 0 ) )==0xEE000000u );
+        CHECK( old.GetIntArray( "/values" )==vector<int>({1, 2, 3}) );
+        CHECK( old.GetString( "/cmdl/comment" )=="legacy run" );
+        CHECK( old.GetListOfParameters( "/module/daq/board" ).count( "/module/daq/board0/" ) );
+    }
+
+    //------- 32-bit values such as VME addresses -------
+    {
+        ConfigParser big;
+        CHECK( big.LoadString( "addr = 0xEE000000\nmask = [0xFFFFFFFF, 1]\ntoo_big = 0x1FFFFFFFF\nneg = -5\n" )==0 );
+        CHECK( static_cast<uint32_t>( big.GetInt( "/addr", 0 ) )==0xEE000000u );
+        CHECK( static_cast<uint32_t>( big.GetIntArray( "/mask" )[0] )==0xFFFFFFFFu );
+        CHECK( big.GetInt( "/too_big", 7 )==7 );
+        CHECK( big.GetInt( "/neg", 0 )==-5 );
+    }
 
     //------- commandline -------
     string demo1 = src + "demo1/demo1.toml";
