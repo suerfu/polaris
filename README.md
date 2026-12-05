@@ -187,6 +187,15 @@ Notes on the format:
   * Another file can be merged into a table with `include = "other.toml"` (or an array of file names). Paths are relative to the including file, and keys written next to `include` take precedence.
   * Syntax errors are reported with file name, line and column, and polaris exits instead of running with a partial configuration.
 
+#### Converting old .cfg files
+
+Configuration files in the old polaris format (`key : value,` and `dir { ... }`) can be converted with
+
+    polaris-cfg2toml old.cfg              # writes old.toml (tools/cfg2toml.py in the source tree)
+    polaris-cfg2toml *.cfg --recursive    # also converts files pulled in with $include
+
+Values are typed (integers, floats, booleans, strings, arrays), comments are kept, and the result is checked by parsing it back. Problems the old parser silently accepted, such as a missing comma between two parameters, are reported as warnings.
+
 ### Example
 
 To run the tests, first change directory to serial and type

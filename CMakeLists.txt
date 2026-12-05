@@ -61,6 +61,12 @@ if(POLARIS_BUILD_TESTS)
     add_test(NAME ConfigParser
         COMMAND testConfigParser ${CMAKE_CURRENT_SOURCE_DIR}
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        add_test(NAME cfg2toml
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_cfg2toml.py)
+    endif()
 endif()
 
 # Installation prefix
@@ -74,6 +80,9 @@ install(TARGETS ${PROJECT_NAME} ${PROJECT_NAME}_bin
     ARCHIVE DESTINATION ${INSTALL_PREFIX}/lib
 )
 install(DIRECTORY include/ DESTINATION ${INSTALL_PREFIX}/include/${PROJECT_NAME})
+
+# Converter for legacy .cfg configuration files
+install(PROGRAMS tools/cfg2toml.py DESTINATION ${INSTALL_PREFIX}/bin RENAME polaris-cfg2toml)
 
 # Install the export file
 install(EXPORT polarisTargets
