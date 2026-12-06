@@ -55,6 +55,11 @@ int main( int argc, char* argv[] ){
         map.Print();
     }
 
+    plrsLogger::Instance().Print( "polaris " + plrsController::GetVersion() + "\n"
+        "          If you use polaris in published work, please cite:\n"
+        "          JINST 13 (2018) T12004, https://doi.org/10.1088/1748-0221/13/12/T12004\n"
+        "          https://iopscience.iop.org/article/10.1088/1748-0221/13/12/T12004\n\n", INFO );
+
     plrsController ctrl( &map );
 
     ctrl.StateLoop();
@@ -88,8 +93,10 @@ void PrintUsage( int argc, char* argv[], string libname ){
     cout << "    --version\t\tdisplays current polaris version\n";
     cout << "    -t, --time [second]\tspecifies maximum run time in seconds\n";
     cout << "    --state-timeout [second]\n    \t\t\ttime allowed for every module to change state, e.g. to configure (default 30)\n";
-    cout << "    --disable-input,--no-input\n    \t\t\tno user interaction, need to press ctrl+D at the end of program\n";
-    cout << "    \t\t\twhen enabled, type /module-name/command to send command to the specific module\n";
+    cout << "    --disable-input,--no-input\n    \t\t\tno user interaction; stop with -t or Ctrl+C\n";
+    cout << "    \t\t\twith input (default), type q to stop or /module-name/command to send\n";
+    cout << "    \t\t\ta command to the specific module\n";
+    cout << "    \t\t\tCtrl+C (or kill) stops the run and closes files normally; a second Ctrl+C exits at once\n";
     
     cout << "    --log [foo.log]\tsame messages on the standard output is recorded in foo.log\n";
     cout << "    -q, --quiet\t\tonly errors will be printed\n";

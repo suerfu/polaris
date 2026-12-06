@@ -152,6 +152,21 @@ or on the commandline, which takes precedence over the file:
 
     polaris --cfg daq.toml --state-timeout 120
 
+#### Stopping polaris
+
+A run ends when the time given with `-t` has passed, when `quit` (or `q`) is typed in the
+terminal, or with Ctrl+C. With `--no-input` (no keyboard commands, e.g. for unattended runs)
+only `-t` and Ctrl+C remain.
+
+Ctrl+C does not kill polaris: like `quit`, it stops the run, lets every module finish
+(PostRun, Deconfigure, ...) and closes the output files, then polaris exits normally. The same
+happens for `kill <pid>` (SIGTERM) and when the terminal is closed (SIGHUP). If the stop
+itself hangs, a second Ctrl+C ends the program immediately, without cleanup.
+
+Modules do not need to do anything for this. The signals are received by a dedicated thread,
+so system calls in module threads are never interrupted (no `EINTR`) by Ctrl+C. Modules
+should not install their own handlers for these signals.
+
 ## Creating Custom Module
 
 Every custom module must inherit from plrsStateMachine object to make sure everything is coherent and consistent in terms of 
@@ -301,11 +316,11 @@ The configuration files load the library relative to the demo directory, so run 
 
 which reads random numbers from /dev/random and increment/decrement previous data depending on the eveness/oddness of the random number, therefore simulating 'random walk'.
 
-The program can be stopped at any time by typing: 
+The program can be stopped at any time by typing:
 
     quit ( or simply q)
 
-in the terminal.
+in the terminal, or with Ctrl+C (see [Stopping polaris](#stopping-polaris)).
 
 ## Authors
 

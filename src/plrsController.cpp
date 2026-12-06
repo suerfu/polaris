@@ -7,10 +7,65 @@
 #include <dlfcn.h>
 #include <iostream>
 
+#include <atomic>
+#include <csignal>
+#include <cstring>
 #include <map>
+#include <mutex>
+#include <pthread.h>
 #include <string>
+#include <thread>
 
 using namespace std;
+
+
+namespace {
+
+// Number of the termination signal (SIGINT, SIGTERM, SIGHUP) received, 0 if none.
+std::atomic<int> stop_signal{ 0 };
+
+
+// Ctrl+C (SIGINT), kill (SIGTERM) and a closed terminal (SIGHUP) request a normal stop:
+// the run ends, modules clean up and files are closed. A second signal ends the program at once.
+//
+// The signals are blocked in every thread and received by one dedicated thread with sigwait().
+// No signal handler interrupts the module threads, so system calls in modules (hardware
+// libraries, sockets, sleeps) never fail with EINTR because of Ctrl+C.
+//
+// Must run before any other thread is created: threads inherit the signal mask of their creator.
+void InstallSignalHandling(){
+
+    static std::once_flag installed;
+    std::call_once( installed, [](){
+
+        sigset_t set;
+        sigemptyset( &set );
+        sigaddset( &set, SIGINT );
+        sigaddset( &set, SIGTERM );
+        sigaddset( &set, SIGHUP );
+        pthread_sigmask( SIG_BLOCK, &set, nullptr );
+
+        std::thread( [set](){
+            int sig = 0;
+            while( sigwait( &set, &sig )==0 ){
+                if( stop_signal.exchange( sig )==0 ){
+                    continue;   // first signal: the controller stops the run in CheckStopFlag
+                }
+                // second signal: terminate with the default action of the signal
+                std::cerr << "\nSecond " << strsignal( sig ) << " signal received, exiting immediately" << std::endl;
+                signal( sig, SIG_DFL );
+                sigset_t one;
+                sigemptyset( &one );
+                sigaddset( &one, sig );
+                pthread_sigmask( SIG_UNBLOCK, &one, nullptr );
+                raise( sig );
+                std::_Exit( 128+sig );
+            }
+        } ).detach();
+    } );
+}
+
+}
 
 #ifndef POLARIS_VERSION
 #define POLARIS_VERSION "unknown"   // normally set by CMake from project(VERSION)
@@ -21,6 +76,8 @@ string plrsController::GetVersion(){ return POLARIS_VERSION; }
 plrsController::plrsController( ConfigParser* m) : cparser(m){
 
     Print( "Constructing polaris controller\n", DEBUG);
+
+    InstallSignalHandling();    // before any module thread is started
 
     bool found = false;
 
@@ -792,6 +849,16 @@ bool plrsController::CheckStopFlag(){
     pthread_mutex_unlock( &mux_flag);
 
     if( stop ){
+        return true;
+    }
+
+    // Ctrl+C, kill or closed terminal: stop as if the user typed quit
+    //
+    if( int sig = stop_signal.load() ){
+        pthread_mutex_lock( &mux_flag);
+            stop_flag = true;
+        pthread_mutex_unlock( &mux_flag);
+        Print( string( strsignal( sig ) )+" received, stopping (repeat to exit immediately)\n", INFO);
         return true;
     }
 
