@@ -32,6 +32,10 @@ Suggested order: 1, 2, 3, 4, 5, 6, 7, 8. Items 1-2 give the most benefit for the
 1. MAKE STATE AND STATUS THREAD-SAFE                          effort: small   risk: low
 -----------------------------------------------------------------------------------------
 
+DONE: state and status are std::atomic<DAQSTATE>, mutex_fasm removed. With
+-fsanitize=thread, demo1 went from 2 race reports (SetState in ChangeState vs GetState in
+EventLoop) to none.
+
 Problem
   plrsStateMachine::state and ::status (include/plrsStateMachine.h:172-173) are plain
   enums. The controller thread writes `state` and reads `status`; the module thread does
@@ -226,8 +230,8 @@ Check
 
   - plrsStateMachine::ConfigDataFlow (src/plrsStateMachine.cpp:364, commented out) and the
     call at :201.
-  - addr_nxt / addr_prv (include/plrsStateMachine.h:234-237): never set by the framework.
-    Check external modules (saberdaq) before removing them, since they may use them.
+  - addr_nxt / addr_prv (include/plrsStateMachine.h:234-237): never set by the framework,
+    but KEEP them: saberdaq (SaberEventFilter, SaberRawRecorder) uses addr_nxt.
   - The commented-out RUN_PAUSE branches in EventLoop (:286, :297-330); covered by item 4.
   - WaitForState's max_try parameter (unused default 0xfffff); covered by item 3.
   - The commented GetNextID/GetPrevID/GetVersion declarations in plrsStateMachine.h.

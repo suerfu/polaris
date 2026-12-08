@@ -1,6 +1,7 @@
 #ifndef PLRSSTATEMACHINE_H
     #define PLRSSTATEMACHINE_H 1
 
+#include <atomic>
 #include <string>
 #include <pthread.h>
 #include <sched.h>
@@ -169,8 +170,12 @@ private:
         //!< Set module name based on the directory in the configuration file.
 
 
-    DAQSTATE state;     //!< Denotes state issued by controller.
-	DAQSTATE status;    //!< Current local status of the state machine.
+    // state is written by the controller thread and read by the module thread; status the
+    // other way round. std::atomic makes every read see the latest value (a loop such as
+    // while( GetState()==RUN ) always notices a stop) and makes everything a module did
+    // before SetStatus() visible to the thread that sees the new status.
+    std::atomic<DAQSTATE> state;    //!< Denotes state issued by controller.
+    std::atomic<DAQSTATE> status;   //!< Current local status of the state machine.
 
 	void SetState(DAQSTATE s);  //!< Set the state of FSM. Should be accessed only by controller to change target state.
 
@@ -181,7 +186,6 @@ private:
         //!< Called right after thread/module is created.
         //!< This function handles transition between different states.
 
-    pthread_mutex_t mutex_fasm; //!< Protect access to state.
 
 protected:
 

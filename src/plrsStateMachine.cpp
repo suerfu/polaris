@@ -33,19 +33,19 @@ plrsStateMachine::~plrsStateMachine(){}
 
 
 
-DAQSTATE plrsStateMachine::GetState(){ return state;}
+DAQSTATE plrsStateMachine::GetState(){ return state.load(); }
 
 
 
-DAQSTATE plrsStateMachine::GetStatus(){ return status;}
+DAQSTATE plrsStateMachine::GetStatus(){ return status.load(); }
 
 
 
-void plrsStateMachine::SetState(DAQSTATE s){ state = s;}
+void plrsStateMachine::SetState(DAQSTATE s){ state.store( s ); }
 
 
 
-void plrsStateMachine::SetStatus(DAQSTATE s){ status = s;}
+void plrsStateMachine::SetStatus(DAQSTATE s){ status.store( s ); }
 
 
 
