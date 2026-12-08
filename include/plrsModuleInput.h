@@ -27,8 +27,6 @@ protected:
 
     void Configure();
 
-    //void ConfigDataFlow();
-
 	void Deconfigure();
 
     void Deinitialize();

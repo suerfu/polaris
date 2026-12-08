@@ -57,6 +57,20 @@ Check
 2. CATCH EXCEPTIONS FROM MODULE CALLBACKS                     effort: small   risk: low
 -----------------------------------------------------------------------------------------
 
+DONE: every callback runs through plrsStateMachine::Call(), and LaunchStateMachine catches
+anything else. Tested with a module throwing (std::exception and int) in Initialize,
+Configure, PreRun, Run, PostRun and Deconfigure: each gives "<module> : exception in <callback>:
+<what>" and a normal shutdown.
+
+Found while testing, still open:
+  - An error during a run makes the controller print "Invalid state transition from RUN to
+    ERROR": StateLoop has no branch for nxt==ERROR (item 4 fixes this).
+  - In EventLoop, `running` is reset right after RunLoop, so the ERROR branch never calls
+    PostRun. Calling it would be more complete, but saberdaq's SaberRawRecorder::PostRun
+    dereferences a null pointer when the run ends with an error, so fix that module first.
+  - polaris returns exit code 0 even when it stops because of an error; scripts running
+    polaris cannot detect a failed run.
+
 Problem
   EventLoop (src/plrsStateMachine.cpp:153) and RunLoop (:406) call Initialize, Configure,
   PreRun, Run, PostRun, Deconfigure and Deinitialize directly. An exception thrown by a
@@ -227,6 +241,13 @@ Check
 -----------------------------------------------------------------------------------------
 8. REMOVE DEAD CODE                                           effort: small   risk: low
 -----------------------------------------------------------------------------------------
+
+DONE: removed the commented-out ConfigDataFlow (definition, call, declarations), the
+RUN_PAUSE branches of EventLoop and the GetNextID/GetPrevID/GetVersion declarations.
+Kept: addr_nxt/addr_prv (used by saberdaq), WaitForState and GetModuleTable() (part of the
+interface for modules), max_try (item 3).
+
+Original list:
 
   - plrsStateMachine::ConfigDataFlow (src/plrsStateMachine.cpp:364, commented out) and the
     call at :201.

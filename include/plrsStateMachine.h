@@ -142,19 +142,6 @@ public:
     }
         //!< Returns the module ID of the current module.
 
-//    int GetNextID(){
-//        return addr_nxt;
-//    }
-        //!< Returns module ID of the module specified in /module/foo/next_module or /module/foo/next
-
-//    int GetPrevID(){
-//        return addr_prv;
-//    }
-        //!< Returns module ID of the module specified in /module/foo/prev_module or /module/foo/prev
-
-    //std::string GetVersion(){ return plrsController::GetVersion(); }
-        //!< Returns version number for tracking changes.
-
 private:
 
 	int ID; //!< Obtained from controller upon registration. Used to identify different modules.
@@ -245,10 +232,6 @@ protected:
     virtual void Initialize(){}
         //!< Called at the beginning to change state to INIT.
 
-    //virtual void ConfigDataFlow();
-        //!< Called to establish data flow between state machines.
-        //!< This function is called after module table is initialized and before Configure is called.
-
     virtual void Configure() = 0;
         //!< Called by controller to configure the DAQ system.
 
@@ -259,7 +242,12 @@ protected:
         //!< Called at the beginning of END phase.
 
     void RunLoop();
-        //!< 
+        //!< Calls Run() (or Idle() while paused) and CommandHandler() while the state is RUN or RUN_PAUSE.
+
+    bool Call( void (plrsStateMachine::*callback)(), const char* name );
+        //!< Calls a module callback (Configure, Run, ...). If it throws an exception, prints the
+        //!< error, sets the status to ERROR and returns false, so that the program shuts down
+        //!< normally (modules deconfigure, files are closed) instead of being terminated.
 
     virtual void PreRun(){}
         //!< Function called before the beginning of run.

@@ -570,7 +570,20 @@ void plrsController::RmModule( unsigned int ID){
 void* LaunchStateMachine( void* p){
 
     plrsStateMachine* ptr = (plrsStateMachine*)(p);
-    ptr->EventLoop();
+
+    // Module callbacks are protected inside EventLoop. This catches anything else, so that an
+    // exception never leaves the thread (which would call std::terminate).
+    try{
+        ptr->EventLoop();
+    }
+    catch( const std::exception& e ){
+        plrsLogger::Instance().Print( "    "+ptr->GetModuleName()+" : exception: "+e.what()+"\n", ERR );
+        ptr->SetStatus( ERROR );
+    }
+    catch( ... ){
+        plrsLogger::Instance().Print( "    "+ptr->GetModuleName()+" : unknown exception\n", ERR );
+        ptr->SetStatus( ERROR );
+    }
 
     return 0;
 }

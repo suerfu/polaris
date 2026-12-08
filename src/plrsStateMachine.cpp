@@ -1,5 +1,6 @@
 #include "plrsStateMachine.h"
 
+#include <exception>
 #include <sstream>
 #include <unistd.h>
 
@@ -172,7 +173,7 @@ void plrsStateMachine::EventLoop(){
                     case NUL :
                         break;
                     case INIT :
-                        Initialize();
+                        Call( &plrsStateMachine::Initialize, "Initialize" );
                         initialized = true;
                         if( GetStatus()!=ERROR ){
                             SetStatus( INIT );
@@ -198,8 +199,7 @@ void plrsStateMachine::EventLoop(){
                         break;
                     case CONFIG :
                         module_table = ctrl->GetModuleTable();
-                        //ConfigDataFlow(); 
-                        Configure();
+                        Call( &plrsStateMachine::Configure, "Configure" );
                         configured = true;
                         if( GetStatus()!=ERROR ){
                             SetStatus(CONFIG);
@@ -210,7 +210,7 @@ void plrsStateMachine::EventLoop(){
                         }
                         break;
                     case END : 
-                        Deinitialize();
+                        Call( &plrsStateMachine::Deinitialize, "Deinitialize" );
                         initialized = false;
                         SetStatus( END );
                         break;
@@ -228,7 +228,7 @@ void plrsStateMachine::EventLoop(){
                     case CONFIG :
                         break;
                     case INIT : 
-                        Deconfigure();
+                        Call( &plrsStateMachine::Deconfigure, "Deconfigure" );
                         configured = false;
                         if( GetStatus()!=ERROR){
                             SetStatus( INIT );
@@ -239,7 +239,7 @@ void plrsStateMachine::EventLoop(){
                         }
                         break;
                     case RUN :
-                        PreRun();
+                        Call( &plrsStateMachine::PreRun, "PreRun" );
                         if( GetStatus()!=ERROR ){
                             SetStatus( RUN );
                         }
@@ -268,7 +268,7 @@ void plrsStateMachine::EventLoop(){
 
                 switch( GetState() ){
                     case CONFIG :
-                        PostRun();
+                        Call( &plrsStateMachine::PostRun, "PostRun" );
                         if( GetStatus()!=ERROR ){
                             SetStatus( CONFIG );
                         }
@@ -282,47 +282,11 @@ void plrsStateMachine::EventLoop(){
                         break;
                     case RUN :
                         break;
-                    /*
-                    case RUN_PAUSE :
-                        SetStatus( RUN_PAUSE );
-                        Print( GetModuleName()+" pausing...\n", INFO);
-                        break;
-                    */
                     default :
                         invalid_transition = true;
                         break;
                 }
                 break;
-            /*
-            case RUN_PAUSE :
-                if( GetStatus()==ERROR )
-                    break;
-
-                switch( GetState() ){
-                    case CONFIG :
-                        PostRun();
-                        if( GetStatus()!=ERROR ){
-                            SetStatus( CONFIG );
-                        }
-                        else{
-                            Print( "Error finishing the run\n", ERR);
-                            SetStatus( ERROR );
-                        }
-                        break;
-                    case ERROR :
-                        SetStatus( ERROR );
-                        break;
-                    case RUN :
-                        Print( GetModuleName()+" resuming...\n", INFO);
-                        break;
-                    case RUN_PAUSE :
-                        break;
-                    default :
-                        invalid_transition = true;
-                        break;
-                }
-                break;
-            */
 
             case END :
                 ok_to_exit = true;
@@ -332,12 +296,13 @@ void plrsStateMachine::EventLoop(){
             case ERROR :    // if module itself is in error state
                 ok_to_exit = true;
                 WaitForState( ERROR );  // wait for controller to realize
+                // clean up; a failing callback is reported and the next one still runs
                 if( running )
-                    PostRun();
+                    Call( &plrsStateMachine::PostRun, "PostRun" );
                 if( configured )
-                    Deconfigure();
+                    Call( &plrsStateMachine::Deconfigure, "Deconfigure" );
                 if( initialized )
-                    Deinitialize();
+                    Call( &plrsStateMachine::Deinitialize, "Deinitialize" );
                 break;
 
             default:
@@ -357,46 +322,6 @@ void plrsStateMachine::EventLoop(){
 }
 
 
-
-// Currently this method is not used.
-// The data flow should be established manually.
-/*
-void plrsStateMachine::ConfigDataFlow(){
-
-    string self = GetModuleName();
-
-    string nxt = "";
-    nxt = cparser->GetString( "/module/"+self+"/next_module" );
-    if( nxt=="" )
-        nxt = cparser->GetString( "/module/"+self+"/next" );
-
-    string prv = "";
-    prv = cparser->GetString( "/module/"+self+"/prev_module" );
-    if( prv=="" )
-        prv = cparser->GetString( "/module/"+self+"/prev" );
-
-    // next destination in data flow is explicitly specified.
-    if( nxt!="" ){
-        addr_nxt = ctrl->GetIDByName( nxt );
-        if( addr_nxt>=0 ){
-            stringstream ss;
-            ss << this->GetModuleName() + " configured to send data to " << ctrl->GetNameByID(addr_nxt) << "\n";
-            Print( ss.str(), DETAIL);
-            return;
-        }
-        else{
-            Print( "Invalid next_module. "+nxt+" not registered.\n", ERR);
-        }
-    }
-
-    if( addr_nxt<0 || nxt=="" ){
-        Print( "Setting up data loopback.\n", ERR);
-        addr_nxt = ctrl->GetIDByName( this->GetModuleName());
-    }
-}
-*/
-
-
 void plrsStateMachine::GetModuleTable(){
     module_table = ctrl->GetModuleTable();
 }
@@ -405,29 +330,52 @@ void plrsStateMachine::GetModuleTable(){
 
 void plrsStateMachine::RunLoop(){
 
+    // Call() sets the status to ERROR if a callback throws, which ends the loop.
     while( ( GetState()==RUN || GetState()==RUN_PAUSE ) && GetStatus()!=ERROR ){
 
         if( GetState()==RUN ){
             if( GetStatus()==RUN_PAUSE ){
-                Resume();
+                if( !Call( &plrsStateMachine::Resume, "Resume" ) )
+                    break;
                 SetStatus( RUN );
             }
 
-            Run();
-
+            if( !Call( &plrsStateMachine::Run, "Run" ) )
+                break;
         }
         else{
             if( GetStatus()==RUN ){
-                Pause();
+                if( !Call( &plrsStateMachine::Pause, "Pause" ) )
+                    break;
                 SetStatus( RUN_PAUSE );
             }
 
-            Idle();
+            if( !Call( &plrsStateMachine::Idle, "Idle" ) )
+                break;
         }
 
-        CommandHandler();
+        if( !Call( &plrsStateMachine::CommandHandler, "CommandHandler" ) )
+            break;
         sched_yield();
     }
+}
+
+
+
+bool plrsStateMachine::Call( void (plrsStateMachine::*callback)(), const char* name ){
+
+    try{
+        (this->*callback)();    // virtual: calls the module's implementation
+        return true;
+    }
+    catch( const std::exception& e ){
+        Print( string("exception in ")+name+": "+e.what()+"\n", ERR );
+    }
+    catch( ... ){
+        Print( string("unknown exception in ")+name+"\n", ERR );
+    }
+    SetStatus( ERROR );
+    return false;
 }
 
 
