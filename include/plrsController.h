@@ -37,10 +37,17 @@ public:
 
     unsigned int GetTimeStamp();
         //!< Thread safe way to call time(0)  and returns time since Linux epoch.
+        //!< Wall-clock time: use it to date events and files, not to measure durations.
 
     unsigned int GetMSTimeStamp(){
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start_time_ms).count();
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time_ms).count();
     }
+        //!< Milliseconds since the controller was created, from a monotonic clock
+        //!< (not affected when the system clock is changed).
+
+    double GetLiveTime();
+        //!< Seconds the current (or last) run has spent in RUN, without the time paused.
+        //!< Monotonic clock. This is what the -t limit is compared with.
 
     static unsigned int GetSteadyTime(){
         return std::chrono::duration_cast<std::chrono::seconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
@@ -145,7 +152,15 @@ private:
     unsigned int start_time;    //!< Start time of DAQ
     unsigned int max_run_time;  //!< Maximum running time of DAQ
 
-    std::chrono::time_point<std::chrono::high_resolution_clock> start_time_ms;
+    std::chrono::steady_clock::time_point start_time_ms;   //!< origin of GetMSTimeStamp()
+
+    // live time of the run (time in RUN without pauses), guarded by mux_time
+    std::chrono::steady_clock::duration live_time;      //!< accumulated before the last start/resume
+    std::chrono::steady_clock::time_point live_since;   //!< last start/resume
+    bool live_clock_running;
+
+    void StartLiveClock( bool reset );  //!< run starts (reset) or resumes
+    void StopLiveClock();               //!< run pauses or stops
 
     bool stop_flag;         //!< Set to true if user types quit or q.
 

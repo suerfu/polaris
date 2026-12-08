@@ -158,6 +158,11 @@ A run ends when the time given with `-t` has passed, when `quit` (or `q`) is typ
 terminal, or with Ctrl+C. With `--no-input` (no keyboard commands, e.g. for unattended runs)
 only `-t` and Ctrl+C remain.
 
+`-t` is live time: time spent paused (`pause` / `resume`) is not counted. It is measured
+with a monotonic clock, so changes of the system clock (NTP, suspend/resume) do not shorten
+or lengthen the run. Modules can read it with `ctrl->GetLiveTime()` (seconds);
+`ctrl->GetTimeStamp()` remains the wall-clock time for dating events and files.
+
 Ctrl+C does not kill polaris: like `quit`, it stops the run, lets every module finish
 (PostRun, Deconfigure, ...) and closes the output files, then polaris exits normally. The same
 happens for `kill <pid>` (SIGTERM) and when the terminal is closed (SIGHUP). If the stop

@@ -80,6 +80,10 @@ void RandomWalkRecorder::Run(){
                 // BE CAREFUL! void* pointer must be copied at memory level, not cast and assigned.
 
         PushToBuffer( next_addr, rdo);
+        idle.Reset();
+    }
+    else{
+        idle.Wait();    // nothing to do: do not spin at 100% CPU (see plrsBackoff.h)
     }
 }
 

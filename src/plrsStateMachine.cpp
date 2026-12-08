@@ -1,4 +1,5 @@
 #include "plrsStateMachine.h"
+#include "plrsBackoff.h"
 
 #include <exception>
 #include <sstream>
@@ -51,19 +52,18 @@ void plrsStateMachine::SetStatus(DAQSTATE s){ status.store( s ); }
 
 
 DAQSTATE plrsStateMachine::WaitForState( DAQSTATE s, int max_try){
-    if( s==ERROR){
-        while( GetState()!=ERROR )
-            usleep(1000000);
-        return ERROR;
+
+    // Waiting for ERROR has no time limit. Otherwise give up after max_try seconds
+    // (max_try used to count checks made once per second).
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds( max_try );
+    plrsBackoff idle( 10000 );      // check at least every 10 ms
+
+    while( GetState()!=s ){
+        if( s!=ERROR && std::chrono::steady_clock::now() >= deadline )
+            return ERROR;
+        idle.Wait();
     }
-    else{
-    	for( int i=0; i<max_try; i++){
-	    	if( GetState()==s)
-                return s;
-            usleep(1000000);
-        }
-	}
-	return ERROR;
+    return s;
 }
 
 
@@ -77,12 +77,14 @@ void* plrsStateMachine::PullFromBuffer(){ return ctrl->PullFromBuffer( ID);}
 
 
 void* plrsStateMachine::PullFromBuffer( DAQSTATE st){
-    void* p = 0;
-    while( p==0 && GetState()==st ){
-        p = PullFromBuffer();
-        sched_yield();
+    plrsBackoff idle;   // each call starts in the fast phase: returns at once when data comes
+    while( GetState()==st ){
+        void* p = PullFromBuffer();
+        if( p!=0 )
+            return p;
+        idle.Wait();
     }
-    return p;
+    return 0;
 }
 
 

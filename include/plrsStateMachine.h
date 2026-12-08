@@ -167,7 +167,8 @@ private:
 	void SetState(DAQSTATE s);  //!< Set the state of FSM. Should be accessed only by controller to change target state.
 
 	DAQSTATE WaitForState( DAQSTATE s, int max_try=0xfffff );
-		//!< Will wait for designated global state to be issued. If not issued in time, signal ERROR.
+		//!< Waits until the controller issues state s and returns it. Returns ERROR if s is not
+		//!< issued within max_try seconds (no limit when waiting for ERROR).
 
 	void EventLoop();
         //!< Called right after thread/module is created.
@@ -185,7 +186,7 @@ protected:
 
     void* PullFromBuffer();     //!< Pulls one event from the buffer. Can only pull from it's own buffer. This function returns immediately.
 
-    void* PullFromBuffer( DAQSTATE st); //!< Pulls one event from it's own buffer. Will keep trying as long as state is same as specified.
+    void* PullFromBuffer( DAQSTATE st); //!< Pulls one event from it's own buffer, waiting (see plrsBackoff) as long as the state is st. Returns 0 when the state changes.
 
     void PushCommand( unsigned int i, string);   //!< Used to send command to controller
 

@@ -95,6 +95,22 @@ Check
 3. REPLACE POLLING WITH CONDITION VARIABLES                   effort: medium  risk: medium
 -----------------------------------------------------------------------------------------
 
+PARTLY DONE: adaptive waiting instead of busy polling (include/plrsBackoff.h). A wait
+first only yields the CPU, then sleeps 10, 20, 40 ... us up to 1 ms, and goes back to the
+fast phase as soon as data is found. Used in PullFromBuffer(DAQSTATE), WaitForState (now
+with a time limit in seconds), demo1's recorder and plrsModuleInterface; saberdaq uses it
+in its own wait loops and in SaberDAQ::Run. SaberSimDAQ -> HDF5 recorder -> graphics:
+  - 50 events/s, 250 events: CPU 5.2 s -> 0.4 s, same elapsed time;
+  - unlimited rate, 20000 events: same elapsed time (10.8 s), CPU 9.5 s -> 7.1 s.
+Still open: the controller's own loops (ChangeState and EventLoop sleep 100 ms per check)
+and condition variables, which would remove the up to 1 ms delay after an idle period.
+
+Also found and FIXED: the run time limit (-t) used the wall clock (time(0)), so a clock
+change (NTP, WSL resuming) shortened or lengthened the run; a backward jump even ended it at
+once (unsigned wrap-around). -t now uses a monotonic live clock that excludes paused time
+(plrsController::GetLiveTime()); GetMSTimeStamp() uses steady_clock too. GetTimeStamp() stays
+wall-clock time for dating events and files.
+
 Problem
   Every wait in the framework is a sleep loop:
   - plrsStateMachine::EventLoop sleeps 100 ms per iteration (src/plrsStateMachine.cpp:353).

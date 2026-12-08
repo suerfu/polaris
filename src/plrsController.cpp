@@ -132,7 +132,9 @@ plrsController::plrsController( ConfigParser* m) : cparser(m){
     Print( "Modules have "+std::to_string( state_timeout )+" seconds to change state\n", DEBUG);
 
     stop_flag = false;
-    start_time_ms = std::chrono::high_resolution_clock::now();
+    start_time_ms = std::chrono::steady_clock::now();
+    live_time = std::chrono::steady_clock::duration::zero();
+    live_clock_running = false;
 }
 
 plrsController::~plrsController(){
@@ -232,6 +234,7 @@ void plrsController::StateLoop(){
 
                 else if( nxt==RUN ){
                     start_time = GetTimeStamp();
+                    StartLiveClock( true );
                     Print( "Run starting...\n", INFO);
                     if( !ChangeState( RUN ) ){
                         Print( "Error starting run\n\n", ERR);
@@ -263,6 +266,7 @@ void plrsController::StateLoop(){
                     break;
 
                 else if( nxt==RUN_PAUSE ){
+                    StopLiveClock();
                     Print( "Pausing...\n", INFO);
                     if( !ChangeState( RUN_PAUSE ) ){
                         Print( "Error pausing...\n\n", ERR);
@@ -273,6 +277,7 @@ void plrsController::StateLoop(){
                     }
                 }
                 else if( nxt==CONFIG ){
+                    StopLiveClock();
                     Print( "Stopping run...\n", INFO);
                     if( !ChangeState( CONFIG ) ){
                         Print( "Error stopping run\n\n", ERR);
@@ -294,6 +299,7 @@ void plrsController::StateLoop(){
                     break;
 
                 else if( nxt==RUN ){
+                    StartLiveClock( false );
                     Print( "Resuming run...\n", INFO);
                     if( !ChangeState( RUN ) ){
                         Print( "Error resuming run...\n\n", ERR);
@@ -304,6 +310,7 @@ void plrsController::StateLoop(){
                     }
                 }
                 else if( nxt==CONFIG ){
+                    StopLiveClock();
                     Print( "Stopping run...\n", INFO);
                     if( !ChangeState( CONFIG ) ){
                         Print( "Error stopping run\n\n", ERR);
@@ -339,6 +346,39 @@ void plrsController::StateLoop(){
         CommandHandler();
         sched_yield();
     }
+}
+
+
+
+void plrsController::StartLiveClock( bool reset ){
+    pthread_mutex_lock( &mux_time);
+        if( reset )
+            live_time = std::chrono::steady_clock::duration::zero();
+        live_since = std::chrono::steady_clock::now();
+        live_clock_running = true;
+    pthread_mutex_unlock( &mux_time);
+}
+
+
+
+void plrsController::StopLiveClock(){
+    pthread_mutex_lock( &mux_time);
+        if( live_clock_running )
+            live_time += std::chrono::steady_clock::now() - live_since;
+        live_clock_running = false;
+    pthread_mutex_unlock( &mux_time);
+}
+
+
+
+double plrsController::GetLiveTime(){
+    std::chrono::steady_clock::duration t;
+    pthread_mutex_lock( &mux_time);
+        t = live_time;
+        if( live_clock_running )
+            t += std::chrono::steady_clock::now() - live_since;
+    pthread_mutex_unlock( &mux_time);
+    return std::chrono::duration<double>( t ).count();
 }
 
 
@@ -893,7 +933,7 @@ bool plrsController::CheckStopFlag(){
     // time out only possible during run.
     //
     if( GetState()==RUN ){
-        if ( GetTimeStamp()-start_time > max_run_time ) {
+        if ( GetLiveTime() >= max_run_time ) {    // monotonic clock, pauses excluded
             Print( "Maximum run time has passed\n", DEBUG);
             pthread_mutex_lock( &mux_flag);
                 stop = stop_flag = true;

@@ -95,8 +95,10 @@ void plrsModuleInterface::Run(){
 
     void* rdo = PullFromBuffer();
     if( rdo==0 ){
+        idle.Wait();
         return;
     }
+    idle.Reset();
 
     int s2 = -1;
 

@@ -9,6 +9,7 @@
 #include "plrsStateMachine.h"
 
 #include "plrsSocket.h"
+#include "plrsBackoff.h"
 
 /// Interface module for polaris.
 
@@ -45,6 +46,8 @@ private:
 
     list<int> list_connections;
         //!< contains socket descriptors for established connection.
+
+    plrsBackoff idle;   //!< waits a little longer each time Run() finds no data
 
     vector<int> data;
 

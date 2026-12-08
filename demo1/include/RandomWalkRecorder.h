@@ -4,6 +4,7 @@
 #include <string>
 
 #include "plrsStateMachine.h"
+#include "plrsBackoff.h"
 
 
 class RandomWalkRecorder : public plrsStateMachine{
@@ -29,6 +30,8 @@ protected:
 private:
 
     int next_addr;
+
+    plrsBackoff idle;   //!< waits a little longer each time Run() finds no data
         //!< ID of the next module to which data pointer is passed to.
 
     int current_value;

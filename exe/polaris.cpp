@@ -91,7 +91,7 @@ void PrintUsage( int argc, char* argv[], string libname ){
     cout << "    \t\t\tKEY is a TOML dotted key or a /path; VALUE is a TOML value\n";
     cout << "    \t\t\t(text that is not valid TOML is taken as a string). Repeatable.\n";
     cout << "    --version\t\tdisplays current polaris version\n";
-    cout << "    -t, --time [second]\tspecifies maximum run time in seconds\n";
+    cout << "    -t, --time [second]\tspecifies maximum run time in seconds (time paused is not counted)\n";
     cout << "    --state-timeout [second]\n    \t\t\ttime allowed for every module to change state, e.g. to configure (default 30)\n";
     cout << "    --disable-input,--no-input\n    \t\t\tno user interaction; stop with -t or Ctrl+C\n";
     cout << "    \t\t\twith input (default), type q to stop or /module-name/command to send\n";
