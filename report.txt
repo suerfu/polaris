@@ -62,14 +62,13 @@ anything else. Tested with a module throwing (std::exception and int) in Initial
 Configure, PreRun, Run, PostRun and Deconfigure: each gives "<module> : exception in <callback>:
 <what>" and a normal shutdown.
 
-Found while testing, still open:
-  - An error during a run makes the controller print "Invalid state transition from RUN to
-    ERROR": StateLoop has no branch for nxt==ERROR (item 4 fixes this).
-  - In EventLoop, `running` is reset right after RunLoop, so the ERROR branch never calls
-    PostRun. Calling it would be more complete, but saberdaq's SaberRawRecorder::PostRun
-    dereferences a null pointer when the run ends with an error, so fix that module first.
-  - polaris returns exit code 0 even when it stops because of an error; scripts running
-    polaris cannot detect a failed run.
+Found while testing, since FIXED:
+  - An error during a run printed "Invalid state transition from RUN to ERROR"; it now
+    prints "Error in module(s): <names>, stopping".
+  - The ERROR branch of EventLoop never called PostRun (running was reset too early); it now
+    does for modules that were running. (saberdaq's SaberRawRecorder, whose PostRun was not
+    safe for this, was unused and has been removed in favour of the HDF5 recorder.)
+  - polaris exits with status 1 after an error (0 for a normal end, -t, quit, Ctrl+C).
 
 Problem
   EventLoop (src/plrsStateMachine.cpp:153) and RunLoop (:406) call Initialize, Configure,
@@ -102,8 +101,10 @@ with a time limit in seconds), demo1's recorder and plrsModuleInterface; saberda
 in its own wait loops and in SaberDAQ::Run. SaberSimDAQ -> HDF5 recorder -> graphics:
   - 50 events/s, 250 events: CPU 5.2 s -> 0.4 s, same elapsed time;
   - unlimited rate, 20000 events: same elapsed time (10.8 s), CPU 9.5 s -> 7.1 s.
-Still open: the controller's own loops (ChangeState and EventLoop sleep 100 ms per check)
-and condition variables, which would remove the up to 1 ms delay after an idle period.
+The controller's loops also wait adaptively now (StateLoop used to sleep 1 s per check,
+ChangeState and EventLoop 100 ms): a 2 s demo1 run takes 2.0 s instead of 8.6 s, and -t
+stops on time. Still open: condition variables, which would remove the up to 1 ms delay
+after an idle period.
 
 Also found and FIXED: the run time limit (-t) used the wall clock (time(0)), so a clock
 change (NTP, WSL resuming) shortened or lengthened the run; a backward jump even ended it at
@@ -268,7 +269,7 @@ Original list:
   - plrsStateMachine::ConfigDataFlow (src/plrsStateMachine.cpp:364, commented out) and the
     call at :201.
   - addr_nxt / addr_prv (include/plrsStateMachine.h:234-237): never set by the framework,
-    but KEEP them: saberdaq (SaberEventFilter, SaberRawRecorder) uses addr_nxt.
+    but KEEP them: saberdaq (SaberEventFilter) uses addr_nxt.
   - The commented-out RUN_PAUSE branches in EventLoop (:286, :297-330); covered by item 4.
   - WaitForState's max_try parameter (unused default 0xfffff); covered by item 3.
   - The commented GetNextID/GetPrevID/GetVersion declarations in plrsStateMachine.h.

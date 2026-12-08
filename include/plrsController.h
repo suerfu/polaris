@@ -32,7 +32,8 @@ public:
 
     static std::string GetVersion();
 
-	void StateLoop();
+	int StateLoop();
+        //!< Returns 0 if the program ended normally, 1 if it stopped because of an error.
         //!< Main function. Make each installed modules transition between different states.
 
     unsigned int GetTimeStamp();
@@ -142,6 +143,8 @@ private:
     std::map< int, std::string > pause_req;
 
     bool CheckPauseFlag();
+
+    std::string ModulesInError();   //!< Names of the modules whose status is ERROR, comma separated.
 
     bool CheckErrorFlag();   //!< Return whether an error condition exists, either in global state or in any of registered modules.
 

@@ -1,6 +1,7 @@
 #include "plrsController.h"
 #include "plrsModuleInput.h"
 #include "plrsModuleInterface.h"
+#include "plrsBackoff.h"
 
 #include <cstdlib>
 #include <unistd.h>
@@ -152,7 +153,7 @@ plrsController::~plrsController(){
 
 
 
-void plrsController::StateLoop(){
+int plrsController::StateLoop(){
 
     Print( "Loading modules...\n", INFO);
     LoadModules();
@@ -160,17 +161,30 @@ void plrsController::StateLoop(){
 
     DAQSTATE nxt;
 
+    // Check often (at least every 10 ms) so that a transition, quit, Ctrl+C, pause or the -t
+    // limit is handled at once, but without spinning while nothing happens.
+    plrsBackoff idle( 10000 );
+
     while( 1 ){
 
         if( GetState()==END ){
-            break;
+            return 0;
         }
         else if( GetState()==ERROR ){
             ChangeState( ERROR );
-            break;
+            return 1;
         }
         
         nxt = GetNextState();
+
+        if( nxt==ERROR ){
+            string names = ModulesInError();
+            Print( "Error in module(s): "+( names.empty() ? string("unknown") : names )+", stopping\n\n", ERR);
+            SetState( ERROR );
+            continue;
+        }
+
+        DAQSTATE before = GetState();
 
         switch( GetState() ){
 
@@ -321,7 +335,7 @@ void plrsController::StateLoop(){
                     }
                 }
                 else{
-                    Print( "Invalid state transition from RUN to "+GetStateName( nxt )+"\n\n", ERR);
+                    Print( "Invalid state transition from RUN_PAUSE to "+GetStateName( nxt )+"\n\n", ERR);
                     SetState( ERROR );
                 }
                 break;
@@ -342,9 +356,12 @@ void plrsController::StateLoop(){
             default:
                 break;
         }
-        sleep(1);
+
         CommandHandler();
-        sched_yield();
+        if( GetState()!=before )
+            idle.Reset();       // something happened: check again at once
+        else
+            idle.Wait();
     }
 }
 
@@ -683,6 +700,7 @@ bool plrsController::ChangeState( DAQSTATE s, unsigned int timeout){
     InitializeWDTimer( timeout>0 ? timeout : state_timeout );
     bool consistent = true;
     bool error = false;
+    plrsBackoff idle( 10000 );      // check at least every 10 ms
 
     while( GetWDTimer() > GetSteadyTime() ){
         consistent = CheckStateConsistency();
@@ -700,8 +718,7 @@ bool plrsController::ChangeState( DAQSTATE s, unsigned int timeout){
         }
 
         CommandHandler();
-        usleep(100000);
-        sched_yield();
+        idle.Wait();
     }
 
     Print( "Time out error: not all modules reached state "+GetStateName(s)+" within "
@@ -862,6 +879,20 @@ bool plrsController::CheckStateConsistency(){
     pthread_mutex_unlock( &mux_fsm);
 
     return consistent;
+}
+
+
+
+string plrsController::ModulesInError(){
+
+    string names;
+    pthread_mutex_lock( &mux_fsm);
+    for( unsigned int i=0; i<module.size(); i++){
+        if( module[i].fsm!=0 && module[i].fsm->GetStatus()==ERROR )
+            names += ( names.empty() ? "" : ", " ) + module[i].fsm->GetModuleName();
+    }
+    pthread_mutex_unlock( &mux_fsm);
+    return names;
 }
 
 

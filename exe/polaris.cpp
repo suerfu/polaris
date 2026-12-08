@@ -60,11 +60,13 @@ int main( int argc, char* argv[] ){
         "          JINST 13 (2018) T12004, https://doi.org/10.1088/1748-0221/13/12/T12004\n"
         "          https://iopscience.iop.org/article/10.1088/1748-0221/13/12/T12004\n\n", INFO );
 
-    plrsController ctrl( &map );
+    int status = 0;
+    {
+        plrsController ctrl( &map );
+        status = ctrl.StateLoop();      // 1 if the program stopped because of an error
+    }                                   // modules are cleaned up here
 
-    ctrl.StateLoop();
-
-    return 0;
+    return status;
 }
 
 void PrintUsage( int argc, char* argv[], string libname ){

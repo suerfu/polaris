@@ -163,7 +163,11 @@ void plrsStateMachine::EventLoop(){
 
     bool invalid_transition = false;
 
+    plrsBackoff idle( 10000 );  // react to a new state within ~10 ms without spinning
+
     while( !ok_to_exit ){
+
+        DAQSTATE status_before = GetStatus();
 
         // state machine evolution: switch condition on current module's status
         // when global state changes, take certain actions and change status as well.
@@ -260,16 +264,18 @@ void plrsStateMachine::EventLoop(){
                 break;
 
             case RUN :
+                // running stays true until PostRun() has been called, also when the run ends
+                // with an error: the ERROR branch below then calls it (e.g. to stop hardware).
                 running = true;
                 RunLoop();
                 Print(GetModuleName()+" run finished\n", INFO);
-                running = false;
 
                 if( GetStatus()==ERROR )
                     break;
 
                 switch( GetState() ){
                     case CONFIG :
+                        running = false;
                         Call( &plrsStateMachine::PostRun, "PostRun" );
                         if( GetStatus()!=ERROR ){
                             SetStatus( CONFIG );
@@ -299,8 +305,10 @@ void plrsStateMachine::EventLoop(){
                 ok_to_exit = true;
                 WaitForState( ERROR );  // wait for controller to realize
                 // clean up; a failing callback is reported and the next one still runs
-                if( running )
+                if( running ){
+                    running = false;
                     Call( &plrsStateMachine::PostRun, "PostRun" );
+                }
                 if( configured )
                     Call( &plrsStateMachine::Deconfigure, "Deconfigure" );
                 if( initialized )
@@ -317,7 +325,11 @@ void plrsStateMachine::EventLoop(){
             Print( "Invalid state transition from "+GetStateName(GetStatus())+" to "+GetStateName(GetState())+"\n", ERR);
             invalid_transition = false;
         }
-        usleep(100000);
+
+        if( GetStatus()!=status_before )
+            idle.Reset();       // a transition was made: look for the next one at once
+        else
+            idle.Wait();
     }
 
     return;

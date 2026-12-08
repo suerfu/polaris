@@ -158,6 +158,9 @@ A run ends when the time given with `-t` has passed, when `quit` (or `q`) is typ
 terminal, or with Ctrl+C. With `--no-input` (no keyboard commands, e.g. for unattended runs)
 only `-t` and Ctrl+C remain.
 
+polaris exits with status 0 when the run ended normally (including `-t`, `quit` and
+Ctrl+C) and 1 when it stopped because of an error, so scripts can check `$?`.
+
 `-t` is live time: time spent paused (`pause` / `resume`) is not counted. It is measured
 with a monotonic clock, so changes of the system clock (NTP, suspend/resume) do not shorten
 or lengthen the run. Modules can read it with `ctrl->GetLiveTime()` (seconds);
