@@ -1,6 +1,6 @@
 # Package configuration for polaris.
 #
-#   find_package(polaris 1.1 REQUIRED)
+#   find_package(polaris 2.0 REQUIRED)
 #   target_link_libraries(mymodule PRIVATE polaris::polaris)
 #
 # The polaris::polaris target carries the include directory and link dependencies.

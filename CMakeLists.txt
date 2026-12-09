@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.14)
 
 # The version is defined here only; it sets the library SOVERSION, the package
 # version file and the string returned by plrsController::GetVersion().
-project(polaris VERSION 1.1.3 LANGUAGES CXX)
+project(polaris VERSION 2.0.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

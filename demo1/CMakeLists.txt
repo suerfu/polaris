@@ -17,7 +17,7 @@ project(polaris_demo1 LANGUAGES CXX)
 if(NOT TARGET polaris::polaris)     # standalone build: use the installed polaris
     set(CMAKE_CXX_STANDARD 11)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
-    find_package(polaris 1.1.3 REQUIRED CONFIG)
+    find_package(polaris 2.0 REQUIRED CONFIG)
 endif()
 
 add_library(random MODULE

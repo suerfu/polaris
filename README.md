@@ -10,7 +10,7 @@ NOTE: if this program is used in your experiment, please cite the following work
 
 ### Requirement
 
-*polaris* is based on Linux OS and Linux API. Library dependence is minimal: in addition to standard C++ libraries, it requires pthread and dll at the least.
+*polaris* is based on Linux OS and Linux API. Library dependence is minimal: in addition to standard C++ libraries, it requires pthread and libdl (for loading modules at runtime) at the least. Configuration files are parsed with the header-only [toml11](https://github.com/ToruNiina/toml11) library, which CMake downloads automatically if it is not installed.
 
 If inter-process/inter-host communication is needed, the default interface module is linux socket. However user can easily implement an interface module that utilizes other socket libraries.
 
@@ -67,7 +67,7 @@ Notes:
 
 #### Upgrading from an older installation
 
-Installing over an older polaris (version 1.1.3 or earlier, installed before the TOML configuration format) overwrites its files, but one file from the old CMake package is left behind. It is harmless, but can be removed:
+Installing over an older polaris (version 1.x, which used the old .cfg configuration format) overwrites its files, but one file from the old CMake package is left behind. It is harmless, but can be removed:
 
     sudo rm -f /usr/local/lib/cmake/polaris/polarisTargets-noconfig.cmake
 
@@ -78,7 +78,7 @@ Old configuration files must be converted to TOML with `polaris-cfg2toml` (see *
 Modules can be built with CMake against an installed polaris:
 
 ```cmake
-find_package(polaris 1.1 REQUIRED)
+find_package(polaris 2.0 REQUIRED)
 add_library(mymodule SHARED src/MyModule.cpp)
 target_link_libraries(mymodule PRIVATE polaris::polaris)
 ```
@@ -103,7 +103,7 @@ Additional arbitrary arguments can be passed along through the commandline inter
     [cmdl]
     foo = ["bar0", "bar1"]
 
-and is accessed as /cmdl/foo. These values (bar0, bar1) are stored as an array of strings and transformed depending on the type of the data by different Get methods. For details, please refer to later section on ConfigParser.
+and is accessed as /cmdl/foo. These values (bar0, bar1) are stored as an array of strings and transformed depending on the type of the data by different Get methods. For details, please refer to the section [Writing Configuration Files](#writing-configuration-files) below.
 
 #### Overriding the configuration file from the commandline
 
@@ -152,6 +152,19 @@ or on the commandline, which takes precedence over the file:
 
     polaris --cfg daq.toml --state-timeout 120
 
+#### Commands during a run
+
+Unless `--no-input` is given, the following commands can be typed in the terminal:
+
+    quit, q      stop the run and exit (see below)
+    pause        pause the run (modules get Pause())
+    resume       resume a paused run (modules get Resume())
+    stat         print the state of polaris and the status of every module
+    buff         print how many pointers are waiting in each module's buffer
+
+A command of the form `/module-name/command` is sent to that module instead. The module
+receives it by overriding `CommandHandler()` and calling `PullCommand()` there.
+
 #### Stopping polaris
 
 A run ends when the time given with `-t` has passed, when `quit` (or `q`) is typed in the
@@ -181,42 +194,57 @@ Every custom module must inherit from plrsStateMachine object to make sure every
 1. state transition and
 2. inter-module communication.
 
-### State transition
-*polaris* uses finite-state-machine (FSM) architecture: the state of the system must be one of (NULL, INIT, CONFIG, RUN, END, ERROR). Users specify what the module should be doing at each transition and in each state by implementing certain functions. For example, the function 
+The module library must also export two C functions so that polaris can create and destroy the module by the name given as `fcn` in the configuration file (see `demo1/include/RandomWalkDAQ.h`):
 ```c++
-void Configure()
+extern "C" MyModule* create_MyModule( plrsController* c ){ return new MyModule(c); }
+extern "C" void destroy_MyModule( MyModule* p ){ delete p; }
 ```
 
-is invoked when the state transitions from INIT to CONFIG. And likewise the functions
-```c++
-void PreRun()
-void Run()
-void PostRun()
-````
-are invoded in order when the state goes into the RUN state and then back to CONFIG state when the run is finished.
+### State transition
+*polaris* uses finite-state-machine (FSM) architecture: the state of the system must be one of (NULL, INIT, CONFIG, RUN, RUN_PAUSE, END, ERROR). Users specify what the module should be doing at each transition and in each state by overriding the following functions, all of which are optional:
 
-The FSM architecture ensures that multiple different modules have well-defined behaviors at each stages of the program execution. For example, by implementing COnfigure() method, a run is never started without first configuring the device.
+| Function | Called when |
+|---|---|
+| `Initialize()`   | NULL → INIT, after the module is loaded |
+| `Configure()`    | INIT → CONFIG, e.g. to read parameters and configure the device |
+| `PreRun()`       | CONFIG → RUN, at the start of a run |
+| `Run()`          | repeatedly, as long as the state is RUN |
+| `Pause()`        | once, when the run is paused (`pause`) |
+| `Idle()`         | repeatedly, while the run is paused |
+| `Resume()`       | once, when the run is resumed (`resume`) |
+| `PostRun()`      | RUN → CONFIG, at the end of the run, **also when the run ends with an error** (e.g. to stop the hardware) |
+| `Deconfigure()`  | CONFIG → INIT |
+| `Deinitialize()` | INIT → END, before the module is unloaded |
+| `CommandHandler()` | repeatedly during the run, to process commands sent to the module |
+
+The FSM architecture ensures that multiple different modules have well-defined behaviors at each stage of the program execution. For example, by implementing the Configure() method, a run is never started without first configuring the device.
 
 #### State vs Status
 
-*polaris* distinguishes *State* from *Status*: although both have exact set of values (*NULL, INIT, CONFIG, RUN, END, ERROR*), *State* is a global property that indicates **which state *polaris* want you to go to** while *Status* is a local property that indicates **which state user module is currently in**. *State* is obtained by each module by 
+*polaris* distinguishes *State* from *Status*: although both have the same set of values, *State* is a global property that indicates **which state *polaris* wants you to go to** while *Status* is a local property that indicates **which state the user module is currently in**. *State* is obtained by each module by 
 ```c++
 DAQSTATE GetState()
 ```
-However, since *State* is a global property, it cannot be set by user modules. On the other hand, user modules report its *Status* to *polaris* by using
+Since *State* is a global property, it cannot be set by user modules. When one of the functions above returns, the framework sets the module's *Status* to the new state, so a module does not need to report success. A module reports a failure by setting its status to *ERROR*:
 ```c++
-void SetStatus( DAQSTATE state)
+void SetStatus( DAQSTATE state )
 ```
-If user module sets a wrong (inconsistent) status, reports error status, or didn't manage go to the target status in time, the global state goes to *ERROR* and the program tries to terminate safely.
-
-Therefore, when implementing certain functions, it is necessary to report that local state transition is successful, or check that global state is still consistent with local status. For example, at the end of Configure() function, one should call SetStatus(CONFIG) to report that configuration was successful:
+For example:
 ```c++
 void Configure(){
+    if( !OpenDevice() ){
+        Print( "failed to open device\n", ERR );
+        SetStatus( ERROR );
+        return;
+    }
     // configure your device
-    SetStatus( CONFIG );
 }
 ```
-Similarly, in the Run() method, one should make sure that global *State* is still *RUN* between successive events:
+If a module reports *ERROR*, or does not reach the target state within the state time-out (see [Time allowed for state changes](#time-allowed-for-state-changes)), the global state goes to *ERROR*: polaris prints `Error in module(s): <names>, stopping` (or the time-out message), every module that was running gets `PostRun()`, then `Deconfigure()` and `Deinitialize()`, output files are closed and polaris exits with status 1.
+
+An exception thrown out of any of the functions above is treated the same way: it is reported as `<module> : exception in <function>: <what>`, the module goes to *ERROR* and polaris shuts down normally instead of aborting.
+
+`Run()` is called again and again while the state is *RUN*, so it should handle one event (or a few) and return. If it does loop by itself, it must check that the global *State* is still *RUN* between successive events, so that a stop or pause takes effect:
 ```c++
 void Run(){
     while( GetState()==RUN ){
@@ -229,41 +257,63 @@ void Run(){
 
 Frequently during data acquisition, different modules need to communicate to each other or pass data along. One example is once data is acquired by DAQ module, data should be passed on to recorder objects to write to disk, then optionally data can be passed to graphics object for visualization. For fast DAQ, copying large amount of data is not efficient, therefore one should be using pointers to data buffer instead.
 
-When each user module is created, *polaris* framework allocates a FIFO circular buffer for every module which is used to store pointers to data. The FIFO buffer is not fixed inside: when new pointers are pushed in when the buffer is full, then it simply grows in size without losing current pointers.
+When each user module is created, *polaris* framework allocates a FIFO circular buffer for every module which is used to store pointers to data. The FIFO buffer has no fixed size: when new pointers are pushed in when the buffer is full, it simply grows in size without losing current pointers.
 
 Buffers are accessed by each module using
 ```c++
 void* PullFromBuffer()
+void* PullFromBuffer( DAQSTATE st )
 ```
-Above function pulls a general pointer from its own FIFO buffer. If the buffer is emply, it returns a pointer of value 0. Since the framework does not know what data type user is using, the pointer is of type void and user has to cast it to his/her own data type.
+The first function pulls a general pointer from the module's own FIFO buffer and returns immediately; if the buffer is empty, it returns 0. The second one waits for data as long as the global state is `st` (e.g. `RUN`), and returns 0 when the state changes. Since the framework does not know what data type the user is using, the pointer is of type void and the user has to cast it to their own data type.
 
-Once done with using the resources pointer by the pointer, the pointer should be passed on to the next module in line. This is done by
+Once done with the resources pointed to by the pointer, the pointer should be passed on to the next module in line. This is done by
 ```c++
-void PushToBuffer( int ID, void* ptr)
+int PushToBuffer( unsigned int ID, void* ptr )
 ```
-This will give the pointer to the module with the specified ID. The ID of each module can be looked up by using
+This will give the pointer to the module with the specified ID. The ID of a module is looked up from its name with the controller:
 ```c++
-void GetIDByName( string module_name)
+int id = ctrl->GetIDByName( module_name );    // -1 if there is no such module
 ```
-To do this, the name of the module one is trying to pass data to should be specified. Usually this is done in the configuration file. Two special IDs are already provided, and they are access ed by
-```c++
-int GetNextID()
-int GetPrevID()
-```
-These two IDs corresponds to the modules specified in config file with the key word next_module and prev_module, respectively. In this case, a config file will look like the following:
+and a module's own ID (to put pointers into its own buffer) is `GetID()`. The name of the module to pass data to is usually given in the configuration file. By convention the demos use the keys `next` (or `next_module`) and `prev` (or `prev_module`), and look up the ID in `Configure()`:
 ```toml
-[module.module1]
-next_module = "xxx"
-prev_module = "yyy"
+[module.daq]
+next = "recorder"
 
-[module.module2]
-next_module = "xxx"
-prev_module = "yyy"
+[module.recorder]
+next = "daq"        # give the memory back to daq
 ```
+```c++
+void Configure(){
+    string next = GetConfigParser()->GetString( "/module/"+GetModuleName()+"/next", "" );
+    next_addr = ctrl->GetIDByName( next );
+    if( next_addr<0 )
+        next_addr = GetID();     // loop back to itself
+}
+```
+These keys have no special meaning to polaris; any other way of specifying the data flow works as well.
+
+#### Waiting without using the CPU
+
+A module that polls its buffer in `Run()` should not spin at 100% CPU while there is no data. `plrsBackoff` (`#include "plrsBackoff.h"`) waits adaptively: it only yields the CPU for the first ~50 µs, then sleeps 10, 20, 40 ... µs up to 1 ms, and goes back to the fast phase as soon as data arrives:
+```c++
+plrsBackoff idle;    // class member
+
+void Run(){
+    void* p = PullFromBuffer();
+    if( p ){
+        Process( p );
+        PushToBuffer( next_addr, p );
+        idle.Reset();
+    }
+    else
+        idle.Wait();
+}
+```
+`PullFromBuffer( RUN )` uses the same waiting internally.
 
 #### Writing Configuration Files
 
-Polaris obtains many essential informations via configuration files users specify. Configuration files use the [TOML](https://toml.io) format and should follow the following structure:
+Polaris obtains much essential information via configuration files users specify. Configuration files use the [TOML](https://toml.io) format and should follow the following structure:
 
 ```toml
 par0 = ["val0_0", "val0_1"]
@@ -322,7 +372,7 @@ The configuration files load the library relative to the demo directory, so run 
     cd demo1
     polaris --cfg demo1.toml --output foo.txt
 
-which reads random numbers from /dev/random and increment/decrement previous data depending on the eveness/oddness of the random number, therefore simulating 'random walk'.
+which reads random numbers from /dev/urandom and increments/decrements the previous value depending on the evenness/oddness of the random number, therefore simulating 'random walk'.
 
 The program can be stopped at any time by typing:
 
