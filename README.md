@@ -154,6 +154,7 @@ or on the commandline, which takes precedence over the file:
 ```
     polaris --cfg daq.toml --state-timeout 120
 ```
+A module can also extend the time-out itself while it is making progress, see [Watchdog timer](#watchdog-timer).
 
 ### Commands during a run
 
@@ -257,6 +258,37 @@ void Run(){
     }
 }
 ```
+
+## Watchdog timer
+
+The state time-out (see [Time allowed for state changes](#time-allowed-for-state-changes)) is implemented as a watchdog timer in the controller.
+At every state change, the controller sets the watchdog to the current time plus the state time-out, and then waits for all modules to reach the new state.
+If the watchdog expires first, polaris reports a time-out error and stops.
+The watchdog is only active during state changes, i.e. while `Initialize()`, `Configure()`, `PreRun()`, `PostRun()`, `Deconfigure()` or `Deinitialize()` are running, and not during `Run()`.
+
+A module whose state change takes a long time, or a variable amount of time, can extend the watchdog while it is making progress instead of requiring a large `state_timeout` for every run.
+The following functions of the controller are available to modules through `ctrl`:
+```c++
+void UpdateWDTimer( unsigned int n = 2 )    // if fewer than n seconds are left, add n seconds
+unsigned int GetWDRemainingTime()           // seconds left before the watchdog expires, 0 if expired
+unsigned int GetWDTimer()                   // time at which the watchdog expires, in GetSteadyTime() seconds
+static unsigned int GetSteadyTime()         // seconds of a monotonic clock
+```
+For example, a module that configures many boards can extend the watchdog after each board, so that the state change fails only if a single board takes too long:
+```c++
+void Configure(){
+    for( auto& board : boards ){
+        board.Configure();          // takes a few seconds each
+        ctrl->UpdateWDTimer( 10 );  // at least 10 more seconds for the next board
+    }
+}
+```
+Notes:
+  * `UpdateWDTimer( n )` only adds time when fewer than `n` seconds are left, so calling it often does not accumulate time: the remaining time stays below about `2n` seconds.
+  * The watchdog counts whole seconds of a monotonic clock, so changes of the system time do not affect it.
+  * An expired watchdog cannot be extended: once the time-out error is reported, polaris goes to *ERROR*.
+  * `GetWDRemainingTime()` is only meaningful during a state change, and returns 0 once the watchdog has expired.
+  * The functions can be called from any module thread: the watchdog is atomic, and extensions by several modules at the same time are not lost.
 
 ## Inter-module Communication
 

@@ -6,6 +6,7 @@
 #include <set>
 #include <pthread.h>
 #include <chrono>
+#include <atomic>
 
 #include "ConfigParser.h"
 #include "plrsLogger.h"
@@ -55,16 +56,29 @@ public:
     }
         //!< Seconds of a monotonic clock, unaffected by changes of the system time. Used by the watchdog.
 
-    unsigned int GetWDTimer(){ return wdtimer;}
-        //!< Returns current value of watchdog timer (in GetSteadyTime() seconds).
+    unsigned int GetWDTimer(){ return wdtimer.load();}
+        //!< Returns the time at which the watchdog expires (in GetSteadyTime() seconds).
 
-    unsigned int GetWDRemainingTime(){ return wdtimer-GetSteadyTime();}
+    unsigned int GetWDRemainingTime(){
+        unsigned int t = wdtimer.load();
+        unsigned int now = GetSteadyTime();
+        return t>now ? t-now : 0;
+    }
+        //!< Returns the seconds left before the watchdog expires, 0 if it has expired.
 
     void UpdateWDTimer( unsigned int n = 2){
-        if ( wdtimer - GetSteadyTime() < n )
-            wdtimer += n;
+        unsigned int t = wdtimer.load();
+        unsigned int now = GetSteadyTime();
+        // compare-and-swap, so that concurrent updates from several modules are not lost:
+        // if another module extended the timer in between, t is reloaded and checked again.
+        while( t>now && t-now<n ){
+            if( wdtimer.compare_exchange_weak( t, t+n ) )
+                return;
+        }
     }
-        // Increment watchdog timer by two seconds to allow for more time for state transition.
+        //!< If fewer than n seconds are left, extends the watchdog by n seconds, to allow more
+        //!< time for a state transition. Can be called from module threads.
+        //!< An expired watchdog is not extended.
 
     ConfigParser* GetConfigParser();
         //!< Returns parameter map.
@@ -109,8 +123,9 @@ private:
 
     map< string, int> module_table;
 
-    unsigned int wdtimer;
+    std::atomic<unsigned int> wdtimer{0};
         //!< Watchdog timer. When this timer is hit, timeout error is issued.
+        //!< Atomic: written by module threads (UpdateWDTimer) and read by the controller thread.
 
     unsigned int state_timeout;
         //!< Seconds every module has to reach a new state before the controller reports a time-out
