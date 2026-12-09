@@ -169,6 +169,8 @@ Unless `--no-input` is given, the following commands can be typed in the termina
 
 A command of the form `/module-name/command` is sent to that module instead. The module
 receives it by overriding `CommandHandler()` and calling `PullCommand()` there.
+Each line typed is one command, so a module command can have arguments: `/netdaq/rate 500`
+gives `rate 500` to the module `netdaq`.
 
 ### Stopping polaris
 
@@ -355,6 +357,96 @@ void Run(){
 }
 ```
 `PullFromBuffer( RUN )` uses the same waiting internally.
+
+## Taking data from another computer (network DAQ)
+
+When the hardware is read out by another computer (a "node": an embedded board, a PC with a
+USB digitizer, ...), the built-in module `plrsModuleNetDAQ` connects to it over TCP, starts
+and stops it together with polaris and receives its data. The node is the TCP server; polaris
+connects to it.
+
+```toml
+[module.netdaq]
+fcn = "plrsModuleNetDAQ"        # built into libpolaris, no lib needed
+enable = true
+host = "192.168.1.20"           # address and port of the node
+port = 7000
+next = "recorder"               # module receiving the events
+buff_depth = 200                # events in flight
+max_event_size = 65536          # bytes per event at most
+
+[module.netdaq.remote]          # sent to the node when configuring (see below)
+rate = 200
+
+[module.recorder]
+fcn = "plrsNetRecorder"         # writes the events to the --output file
+enable = true
+```
+
+What happens at each state change:
+
+| polaris | node receives | |
+|---|---|---|
+| Configure | HELLO, CONFIGURE | the `[module.<name>.remote]` table, or the file `remote_config_file` |
+| PreRun | START | |
+| Run | | sends DATA frames, one per event |
+| pause / resume | PAUSE / RESUME | a node that cannot pause may refuse it; polaris only warns |
+| `/netdaq/<text>` typed | USER | e.g. `/netdaq/rate 500`; the reply is printed |
+| PostRun | STOP | the node sends its remaining data, then acknowledges |
+| Deconfigure | BYE | |
+
+The node answers every command with ACK or NAK (with a message). A NAK, no reply within
+`reply_timeout` (10 s; `stop_timeout`, 30 s, for STOP), a broken connection or no sign of life
+for twice `keepalive` (5 s; polaris sends PING when the node has been quiet that long) stops
+polaris with an error, as for any module error. Further options: `connect_timeout` (5 s).
+
+**Configuring the node from the configuration file.** Everything in `[module.<name>.remote]`
+(and its sub-tables) is sent to the node with CONFIGURE, keeping the types: strings stay quoted,
+arrays stay arrays, sub-tables become dotted keys, so the text is a valid TOML document:
+
+```toml
+[module.netdaq.remote]                  # polaris sends:
+rate = 200                              #   rate = 200
+label = "NaI anode"                     #   label = "NaI anode"
+channels = [0, 2]                       #   channels = [0, 2]
+[module.netdaq.remote.ch0]              #   ch0.threshold = 20
+threshold = 20
+```
+
+`--set module.netdaq.remote.rate=500` changes it for one run like any other parameter, and
+`plrsNetRecorder` stores the whole configuration, the node's part included, at the start of the
+output file. The Python node passes it to `on_configure()` as a dict
+(`{"rate": 200, "label": "NaI anode", "channels": [0, 2], "ch0": {"threshold": 20}}`). Instead
+of the table, `remote_config_file = "node.cfg"` sends the contents of that file as they are,
+for a node with its own configuration format. `ConfigParser::GetTOML(name)` returns any
+parameter in this form.
+
+**The data format** is up to you: the payload of each DATA frame is passed on unchanged as a
+`plrsNetEvent` (`#include "plrsNetProtocol.h"`), with `data`, `size` and the node's event
+counter `sequence`. The module receiving it gives each event back to `ev->source` when done.
+Events are not lost when polaris falls behind: when all `buff_depth` buffers are in use,
+polaris stops reading and TCP makes the node wait. Gaps in the node's sequence numbers are
+reported at the end of the run. To check or decode the format inside polaris, derive from
+`plrsModuleNetDAQ` and override `AcceptEvent()`, or write your own module after it.
+
+`plrsNetRecorder` writes the events to a file in the same frame format (a CONFIGURE frame with
+the configuration of the run, then one DATA frame per event). At the end of a run,
+`plrsModuleNetDAQ` sends an end-of-run marker after the node's last event; the recorder keeps
+writing until it has arrived, so the data sent during STOP is in the file too. Several
+`plrsModuleNetDAQ` (several nodes) can send to one recorder.
+
+**The node side.** The protocol (`include/plrsNetProtocol.h`) is a 16-byte header per message
+and can be implemented in any language. `tools/netdaq_node.py` (installed as
+`polaris-netdaq-node`) is a reference implementation in Python with no dependencies: derive
+from its `Node` class and fill in `on_configure`, `on_start`, `acquire` and `on_stop` for your
+hardware. Run as a program it is a simulated digitizer, to try everything on one computer:
+
+```
+cd demo3
+python3 ../tools/netdaq_node.py serve --port 7000          # the node (normally on the other computer)
+polaris --cfg demo3.toml --output run.dat -t 10             # in another terminal
+python3 ../tools/netdaq_node.py dump run.dat               # about 2000 events, ...
+```
 
 # Writing Configuration Files
 

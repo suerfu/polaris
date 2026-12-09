@@ -17,6 +17,21 @@
 #include <string>
 #include <thread>
 
+
+namespace {
+
+// Path of the libpolaris that is running, for modules without lib (built-in modules). A plain
+// dlopen("libpolaris.so") could pick up another installed copy, e.g. an older version in
+// /usr/local/lib when polaris runs from its build directory.
+std::string ThisLibrary(){
+    Dl_info info;
+    if( dladdr( reinterpret_cast<void*>( &ThisLibrary ), &info ) && info.dli_fname && info.dli_fname[0] )
+        return info.dli_fname;
+    return "libpolaris.so";
+}
+
+}
+
 using namespace std;
 
 
@@ -433,7 +448,7 @@ void plrsController::LoadModules(){
             string libname = cparser->GetString( itr->first+"lib");
             if( libname=="" ){
                 Print( "Warning: "+itr->first+" has no library name specified. Using libpolaris as default\n", DETAIL);
-                libname = "libpolaris.so";
+                libname = ThisLibrary();
             }
 
             string fcnname = cparser->GetString( itr->first+"fcn");

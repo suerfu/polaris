@@ -1,0 +1,33 @@
+# Polaris demo3: data taken by a remote node over the network.
+#
+# Data flow:  node (other computer) --TCP--> netdaq --> recorder --> back to netdaq
+#   netdaq    plrsModuleNetDAQ: connects to the node, starts/stops it, receives events
+#   recorder  plrsNetRecorder: writes the events to a file
+#
+# Run the simulated node (here on the same computer), then polaris:
+#   python3 ../tools/netdaq_node.py serve --port 7000
+#   polaris --cfg demo3.toml --output run.dat -t 10
+#   python3 ../tools/netdaq_node.py dump run.dat
+#
+# Commands to the node during the run:  /netdaq/status   /netdaq/rate 500
+
+[module.netdaq]
+fcn = "plrsModuleNetDAQ"        # built into libpolaris, no lib needed
+enable = true
+host = "localhost"              # address of the node
+port = 7000
+next = "recorder"
+buff_depth = 200                # events in flight between netdaq and the recorder
+max_event_size = 65536          # bytes; larger events are an error
+keepalive = 5                   # ping the node after 5 s without data
+
+# Sent to the node with CONFIGURE, as "key = value" lines.
+[module.netdaq.remote]
+rate = 200                      # events per second
+samples = 1000
+amplitude = 500
+
+[module.recorder]
+fcn = "plrsNetRecorder"
+enable = true
+output = "demo3.dat"            # --output on the commandline takes precedence

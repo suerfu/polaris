@@ -979,6 +979,40 @@ std::string ConfigParser::GetString( const std::string& name ) const{
 }
 
 
+namespace {
+
+// Removes comments and puts arrays and inline tables on one line, recursively.
+void OneLine( value_t& v ){
+    v.comments().clear();
+    if( v.is_array() ){
+        v.as_array_fmt().fmt = toml::array_format::oneline;
+        for( auto& e : v.as_array() )
+            OneLine( e );
+    }
+    else if( v.is_table() ){
+        v.as_table_fmt().fmt = toml::table_format::oneline;
+        for( auto& kv : v.as_table() )
+            OneLine( kv.second );
+    }
+}
+
+}
+
+
+std::string ConfigParser::GetTOML( const std::string& name ) const{
+    std::lock_guard<std::recursive_mutex> lock( impl->mtx );
+    const value_t* v = Lookup( impl->root, SplitPath( name ) );
+    if( v==nullptr || v->is_table() )
+        return "";
+    value_t copy = *v;
+    OneLine( copy );
+    std::string s = toml::format( copy );
+    while( !s.empty() && ( s.back()=='\n' || s.back()==' ' ) )
+        s.pop_back();
+    return s;
+}
+
+
 std::string ConfigParser::GetString( const std::string& name, const std::string& def ) const{
     std::lock_guard<std::recursive_mutex> lock( impl->mtx );
     std::string s;

@@ -122,6 +122,11 @@ public:
     std::string GetString( const std::string& name, const std::string& def ) const;
         //!< Returns def if not found.
 
+    std::string GetTOML( const std::string& name ) const;
+        //!< Returns the parameter as a TOML value on one line, as it would be written in a file:
+        //!< strings quoted, arrays as [1, 2, 3], without comments. Empty string if not found or
+        //!< if name is a table. Used to pass parameters on with their types.
+
     int GetInt( const std::string& name, bool* found ) const;
         //!< *found is set false if the parameter is missing or cannot be converted.
         //!< Values up to 0xFFFFFFFF are accepted and returned with the same 32-bit pattern (e.g. VME addresses).

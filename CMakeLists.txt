@@ -127,6 +127,10 @@ if(POLARIS_BUILD_TESTS)
     if(Python3_FOUND)
         add_test(NAME cfg2toml
             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/test_cfg2toml.py)
+        # plrsModuleNetDAQ / plrsNetRecorder against the Python remote node
+        add_test(NAME netdaq
+            COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/test_netdaq.py $<TARGET_FILE:polaris_bin>)
+        set_tests_properties(netdaq PROPERTIES TIMEOUT 300)
     endif()
 endif()
 
@@ -148,6 +152,9 @@ install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/polaris)
 
 # Converter for legacy .cfg configuration files
 install(PROGRAMS tools/cfg2toml.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME polaris-cfg2toml)
+
+# Reference remote node for plrsModuleNetDAQ (also reads plrsNetRecorder files)
+install(PROGRAMS tools/netdaq_node.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME polaris-netdaq-node)
 
 set(POLARIS_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/polaris)
 

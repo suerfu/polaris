@@ -1,6 +1,5 @@
 #include "plrsUserInput.h"
 
-#include <cctype>
 #include <cerrno>
 #include <mutex>
 #include <queue>
@@ -16,20 +15,23 @@ std::mutex input_mutex;
 std::queue<std::string> input_queue;
 
 
-void Push( std::string& word ){
-    if( word.empty() )
-        return;
-    std::lock_guard<std::mutex> lock( input_mutex );
-    input_queue.push( word );
-    word.clear();
+void Push( std::string& line ){
+    size_t a = line.find_first_not_of( " \t\r" );
+    size_t b = line.find_last_not_of( " \t\r" );
+    if( a!=std::string::npos ){
+        std::lock_guard<std::mutex> lock( input_mutex );
+        input_queue.push( line.substr( a, b-a+1 ) );
+    }
+    line.clear();
 }
 
 
-// Reads standard input with poll()/read() on file descriptor 0 and splits it into words.
+// Reads standard input with poll()/read() on file descriptor 0 and splits it into lines, so
+// that a command can have arguments: "/module/command arg1 arg2" is one command.
 // std::cin is not used: a thread blocked in std::cin holds the lock of stdin, and exit()
 // then waits for that lock, so the program would not end until another key was pressed.
 void ReadInput(){
-    std::string word;
+    std::string line;
     char buf[256];
     while( true ){
         pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
@@ -48,13 +50,13 @@ void ReadInput(){
             break;      // end of input (Ctrl+D) or error
 
         for( ssize_t i=0; i<n; ++i ){
-            if( std::isspace( static_cast<unsigned char>( buf[i] ) ) )
-                Push( word );
+            if( buf[i]=='\n' )
+                Push( line );
             else
-                word += buf[i];
+                line += buf[i];
         }
     }
-    Push( word );
+    Push( line );
 }
 
 }
